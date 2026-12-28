@@ -127,6 +127,7 @@ interface PanelRect {
   top: number
   left: number
   width: number
+  height: number
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -147,7 +148,7 @@ function panelRect(anchor: DOMRect, width: number, height: number): PanelRect {
   const top = above >= PANEL_MARGIN
     ? above
     : Math.min(anchor.bottom + PANEL_MARGIN, Math.max(PANEL_MARGIN, window.innerHeight - height - PANEL_MARGIN))
-  return { top, left, width: fittedWidth }
+  return { top, left, width: fittedWidth, height }
 }
 
 type PanelPhase = 'loading' | 'ready' | 'error'
@@ -181,11 +182,17 @@ function OptimizePanel(props: {
 
   const reposition = useCallback((height: number) => {
     if (manual) {
-      setRect(current => ({
-        width: current.width,
-        left: clamp(current.left, PANEL_MARGIN, Math.max(PANEL_MARGIN, window.innerWidth - current.width - PANEL_MARGIN)),
-        top: clamp(current.top, PANEL_MARGIN, Math.max(PANEL_MARGIN, window.innerHeight - height - PANEL_MARGIN)),
-      }))
+      setRect(current => {
+        // A hand-placed panel folds and unfolds around its bottom edge: every
+        // height change moves the top and never the bottom.
+        const bottom = current.top + current.height
+        return {
+          width: current.width,
+          height,
+          left: clamp(current.left, PANEL_MARGIN, Math.max(PANEL_MARGIN, window.innerWidth - current.width - PANEL_MARGIN)),
+          top: clamp(bottom - height, PANEL_MARGIN, Math.max(PANEL_MARGIN, window.innerHeight - height - PANEL_MARGIN)),
+        }
+      })
       return
     }
     setRect(panelRect(anchorEl.getBoundingClientRect(), size?.width ?? PANEL_WIDTH, height))
@@ -231,6 +238,7 @@ function OptimizePanel(props: {
       setSize({ width, height })
       setRect({
         width,
+        height,
         left: clamp(right - width, PANEL_MARGIN, Math.max(PANEL_MARGIN, window.innerWidth - width - PANEL_MARGIN)),
         top: clamp(bottom - height, PANEL_MARGIN, Math.max(PANEL_MARGIN, window.innerHeight - height - PANEL_MARGIN)),
       })
