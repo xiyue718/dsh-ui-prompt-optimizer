@@ -227,12 +227,16 @@ function OptimizePanel(props: {
     const startTop = rect.top
     const startX = event.clientX
     const startY = event.clientY
+    // A panel already smaller than the preferred minimum keeps its size at the
+    // gesture start: clamping up would make it jump the moment the drag begins.
+    const minWidth = Math.min(MIN_PANEL_WIDTH, startWidth)
+    const minHeight = Math.min(MIN_PANEL_HEIGHT, startHeight)
     grip.setPointerCapture(event.pointerId)
     const onMove = (move: PointerEvent): void => {
       // The top-left grip moves with the pointer while the opposite corner
       // stays put: dragging right or down shrinks, up or left grows.
-      const width = clamp(startWidth - (move.clientX - startX), MIN_PANEL_WIDTH, window.innerWidth - PANEL_MARGIN * 2)
-      const height = clamp(startHeight - (move.clientY - startY), MIN_PANEL_HEIGHT, window.innerHeight - PANEL_MARGIN * 2)
+      const width = clamp(startWidth - (move.clientX - startX), minWidth, window.innerWidth - PANEL_MARGIN * 2)
+      const height = clamp(startHeight - (move.clientY - startY), minHeight, window.innerHeight - PANEL_MARGIN * 2)
       const right = startLeft + startWidth
       const bottom = startTop + startHeight
       setSize({ width, height })

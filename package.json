@@ -1,6 +1,6 @@
 {
   "name": "@dsh-external/ui-prompt-optimizer",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "description": "Composer button that previews optimized prompt candidates before replacing the draft, with settings for the optimization model, prompts, templates, and generation limits",
   "private": true,
   "type": "module",
