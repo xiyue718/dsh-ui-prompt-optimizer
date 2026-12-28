@@ -174,11 +174,22 @@ function OptimizePanel(props: {
   const [generatedFrom, setGeneratedFrom] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState(false)
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
+  // Once a resize gesture places the panel by hand, later repositioning only
+  // keeps it inside the window instead of snapping it back to the anchor.
+  const [manual, setManual] = useState(false)
   const [rect, setRect] = useState<PanelRect>(() => panelRect(anchorEl.getBoundingClientRect(), PANEL_WIDTH, 360))
 
   const reposition = useCallback((height: number) => {
+    if (manual) {
+      setRect(current => ({
+        width: current.width,
+        left: clamp(current.left, PANEL_MARGIN, Math.max(PANEL_MARGIN, window.innerWidth - current.width - PANEL_MARGIN)),
+        top: clamp(current.top, PANEL_MARGIN, Math.max(PANEL_MARGIN, window.innerHeight - height - PANEL_MARGIN)),
+      }))
+      return
+    }
     setRect(panelRect(anchorEl.getBoundingClientRect(), size?.width ?? PANEL_WIDTH, height))
-  }, [anchorEl, size])
+  }, [anchorEl, size, manual])
 
   useLayoutEffect(() => {
     const height = size?.height ?? panelRef.current?.offsetHeight ?? 360
@@ -201,14 +212,25 @@ function OptimizePanel(props: {
     const grip = event.currentTarget
     const startWidth = size?.width ?? panelRef.current?.offsetWidth ?? PANEL_WIDTH
     const startHeight = size?.height ?? panelRef.current?.offsetHeight ?? 360
+    const startLeft = rect.left
+    const startTop = rect.top
     const startX = event.clientX
     const startY = event.clientY
     grip.setPointerCapture(event.pointerId)
     const onMove = (move: PointerEvent): void => {
-      setSize({
-        width: clamp(startWidth - (move.clientX - startX), MIN_PANEL_WIDTH, window.innerWidth - PANEL_MARGIN * 2),
-        height: clamp(startHeight - (move.clientY - startY), MIN_PANEL_HEIGHT, window.innerHeight - PANEL_MARGIN * 2),
+      // The top-left grip moves with the pointer while the opposite corner
+      // stays put: dragging right or down shrinks, up or left grows.
+      const width = clamp(startWidth - (move.clientX - startX), MIN_PANEL_WIDTH, window.innerWidth - PANEL_MARGIN * 2)
+      const height = clamp(startHeight - (move.clientY - startY), MIN_PANEL_HEIGHT, window.innerHeight - PANEL_MARGIN * 2)
+      const right = startLeft + startWidth
+      const bottom = startTop + startHeight
+      setSize({ width, height })
+      setRect({
+        width,
+        left: clamp(right - width, PANEL_MARGIN, Math.max(PANEL_MARGIN, window.innerWidth - width - PANEL_MARGIN)),
+        top: clamp(bottom - height, PANEL_MARGIN, Math.max(PANEL_MARGIN, window.innerHeight - height - PANEL_MARGIN)),
       })
+      setManual(true)
     }
     const onUp = (): void => {
       grip.releasePointerCapture(event.pointerId)
