@@ -29,12 +29,17 @@ interface ComposerInputActions {
   setDraft(text: string): void
 }
 
+/** Body-mounted overlay container this slot's standard kit provides. */
+type DocumentPortalComponent = React.ComponentType<React.PropsWithChildren<object>>
+
 /** Props this slot occupant reads; the slot host may omit them off-Session. */
 interface ButtonSlotProps {
   /** Standard snapshot hook of the composer input machine. */
   useInput?: (selector: (snapshot: ComposerInputSnapshot) => ComposerInputSnapshot) => ComposerInputSnapshot
   /** Standard composer actions. */
   inputActions?: ComposerInputActions
+  /** Standard document portal; fixed overlays render through it, never inside the docked composer. */
+  useDocumentPortal?: () => DocumentPortalComponent
 }
 
 function Icon({ children, style }: { children?: React.ReactNode; style?: React.CSSProperties }) {
@@ -143,6 +148,7 @@ function OptimizePanel(props: {
   const [candidateCount, setCandidateCount] = useState(2)
   const [timeoutMs, setTimeoutMs] = useState(60_000)
   const [copied, setCopied] = useState<number | null>(null)
+  const [generatedFrom, setGeneratedFrom] = useState<string | null>(null)
   const [rect, setRect] = useState<PanelRect>(() => panelRect(anchorEl.getBoundingClientRect(), 360))
 
   const reposition = useCallback((height: number) => {
@@ -176,6 +182,7 @@ function OptimizePanel(props: {
     setPhase('loading')
     setFailure(undefined)
     setErrors([])
+    setGeneratedFrom(draft)
     try {
       const body = await optimize({ prompt: draft, candidates: count, templateId: selected }, controller.signal)
       if (controller.signal.aborted) return
@@ -342,6 +349,9 @@ function OptimizePanel(props: {
         )
         : null,
       failure === undefined ? null : React.createElement('p', { className: 'dspo-error', role: 'alert' }, failure),
+      generatedFrom !== null && generatedFrom !== draft
+        ? React.createElement('p', { className: 'dspo-help' }, '草稿已被修改，结果基于旧内容；点「换一批」按新草稿重新生成。')
+        : null,
       errors.length > 0
         ? React.createElement('p', { className: 'dspo-help' }, `${errors.length} 个候选生成失败：${errors.join('；')}`)
         : null,
@@ -375,12 +385,18 @@ function OptimizePanel(props: {
  * @returns The button, plus the panel while it is open.
  */
 function PromptOptimizerButton(props: ButtonSlotProps): React.ReactElement {
-  const { useInput, inputActions } = props
+  const { useInput, inputActions, useDocumentPortal } = props
   // The composer input kit is a Session-scoped standard prop: off-Session the
   // host can hand the occupant a kit without the input hooks.
   const input: ComposerInputSnapshot | undefined = typeof useInput === 'function'
     ? useInput((snapshot: ComposerInputSnapshot) => snapshot)
     : undefined
+  // The document portal is a standard prop of this slot; keep one stable hook
+  // identity so the fallback never changes between renders.
+  const usePortal: () => DocumentPortalComponent | null = typeof useDocumentPortal === 'function'
+    ? useDocumentPortal
+    : () => null
+  const Portal = usePortal()
   const draft = input?.draft ?? ''
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -437,21 +453,28 @@ function PromptOptimizerButton(props: ButtonSlotProps): React.ReactElement {
       {
         ref: buttonRef,
         type: 'button',
-        className: 'dsh-prompt-optimizer-button',
+        className: `dsh-prompt-optimizer-button${panelOpen ? ' is-open' : ''}`,
         title: hint,
         'aria-label': label,
         disabled,
         onClick: handleClick,
       },
-      panelOpen ? React.createElement(SpinnerIcon, null) : canUndo ? React.createElement(UndoIcon) : React.createElement(OptimizeIcon),
+      canUndo && !panelOpen ? React.createElement(UndoIcon) : React.createElement(OptimizeIcon),
     ),
     panelOpen && buttonRef.current !== null
-      ? React.createElement(OptimizePanel, {
-        draft,
-        anchorEl: buttonRef.current,
-        onApply: handleApply,
-        onClose: () => setPanelOpen(false),
-      })
+      ? (Portal === null
+        ? React.createElement(OptimizePanel, {
+          draft,
+          anchorEl: buttonRef.current,
+          onApply: handleApply,
+          onClose: () => setPanelOpen(false),
+        })
+        : React.createElement(Portal, null, React.createElement(OptimizePanel, {
+          draft,
+          anchorEl: buttonRef.current,
+          onApply: handleApply,
+          onClose: () => setPanelOpen(false),
+        })))
       : null,
   )
 }
@@ -467,6 +490,7 @@ const PAGE_STYLE = `
 .dspo-anchor { position: relative; display: inline-flex; }
 .dsh-prompt-optimizer-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: none; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; border-radius: 8px; }
 .dsh-prompt-optimizer-button:hover:enabled { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); }
+.dsh-prompt-optimizer-button.is-open { color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-layer-2); }
 .dsh-prompt-optimizer-button:disabled { cursor: default; opacity: 0.45; }
 
 .dspo-panel { position: fixed; z-index: 9999; display: flex; flex-direction: column; max-height: min(60vh, 520px); background: var(--dsw-menu-surface-fill, var(--dsw-alias-bg-layer-1)); border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; box-shadow: 0 12px 32px rgb(0 0 0 / 18%); overflow: hidden; font-family: var(--dsw-font-family); color: var(--dsw-alias-label-primary); }
@@ -532,7 +556,6 @@ export function apply(ctx: any): void {
       name: 'conversation.input.dock',
       id: '@dsh-external/ui-prompt-optimizer-dock-placeholder',
       order: 100,
-      priority: 0,
     }, NullDockEntry),
   )
   ctx.slots.inject('conversation.input.right', () =>
@@ -540,7 +563,6 @@ export function apply(ctx: any): void {
       name: 'conversation.input.right',
       id: '@dsh-external/ui-prompt-optimizer-button',
       order: 100,
-      priority: 0,
     }, PromptOptimizerButton),
   )
 
