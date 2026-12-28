@@ -100,5 +100,9 @@ npm run build      # declarations, self-contained host bundle, client bundle
 | `src/client/settings.ts` | settings page |
 | `src/client/api.ts` | typed Host API client |
 
+The plugins page shows `meta.title` / `meta.description` from `locale/en.json` / `locale/zh.json`
+(picked by the interface language) and the root `icon.svg` declared by `package.json`'s `icon`;
+the icon follows the 36×36 blue-gradient style of DSH's built-in and experimental plugin icons.
+
 Compatibility: DSH `0.4.0-rc.1` (verified); the `webServer`/`llm`/`storageDomain`/`agentDefaultModel`
 services and the composer/settings slots follow the 0.4.0-rc.1 contracts.

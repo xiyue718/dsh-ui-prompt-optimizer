@@ -1,0 +1,16 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect x="5" y="8" width="18" height="20" rx="3" fill="url(#dspo-icon-card)" />
+  <path d="M9 15H19M9 18.5H16M9 22H14" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" />
+  <path d="M27 3Q27.78 8.22 33 9Q27.78 9.78 27 15Q26.22 9.78 21 9Q26.22 8.22 27 3Z" fill="url(#dspo-icon-spark)" />
+  <path d="M31 21Q31.455 24.045 34.5 24.5Q31.455 24.955 31 28Q30.555 24.955 27.5 24.5Q30.555 24.045 31 21Z" fill="url(#dspo-icon-spark)" />
+  <defs>
+    <linearGradient id="dspo-icon-card" x1="5" y1="8" x2="23" y2="28" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6DB9FB" />
+      <stop offset="1" stop-color="#3650DE" />
+    </linearGradient>
+    <linearGradient id="dspo-icon-spark" x1="21" y1="3" x2="34" y2="28" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#41E1AC" />
+      <stop offset="1" stop-color="#658EFF" />
+    </linearGradient>
+  </defs>
+</svg>

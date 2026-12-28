@@ -172,4 +172,6 @@ npm run build      # tsc 产出类型声明，tsdown 打包 host 自包含 bundl
 | `src/client/settings.ts` | 设置页 |
 | `src/client/api.ts` | Host API 的类型化封装 |
 
+插件页显示的名称、描述与图标来自 `locale/en.json` / `locale/zh.json` 的 `meta.title` / `meta.description`（按界面语言取值）与根目录 `icon.svg`（由 `package.json` 的 `icon` 声明），图标沿用 DSH 内置/实验性插件的 36×36 蓝系渐变风格。
+
 兼容性：DSH `0.4.0-rc.1`（已实测）；`webServer`/`llm`/`storageDomain`/`agentDefaultModel` 服务与 composer/设置 slot 均按 0.4.0-rc.1 契约使用。
