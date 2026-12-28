@@ -134,6 +134,11 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
 
+/** Whether the person asked the system to reduce motion; animations then skip. */
+function prefersReducedMotion(): boolean {
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
+}
+
 /**
  * Place the panel above the anchor when it fits, otherwise below it, clamped
  * into the viewport. The panel measures itself after first paint.
@@ -162,7 +167,9 @@ function OptimizePanel(props: {
 }): React.ReactElement {
   const { draft, anchorEl, onApply, onClose } = props
   const panelRef = useRef<HTMLDivElement | null>(null)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
   const runRef = useRef<AbortController | null>(null)
+  const foldAnimRef = useRef<{ bodyFrom: number; topFrom: number; bottom: number } | null>(null)
   const [phase, setPhase] = useState<PanelPhase>('loading')
   const [candidates, setCandidates] = useState<string[]>([])
   const [errors, setErrors] = useState<string[]>([])
@@ -198,6 +205,37 @@ function OptimizePanel(props: {
     setRect(panelRect(anchorEl.getBoundingClientRect(), size?.width ?? PANEL_WIDTH, height))
   }, [anchorEl, size, manual])
 
+  /** Fold or unfold, animating the height around the panel's fixed bottom edge. */
+  const toggleCollapsed = (): void => {
+    const body = bodyRef.current
+    const next = !collapsed
+    if (body === null || prefersReducedMotion()) {
+      setCollapsed(next)
+      return
+    }
+    foldAnimRef.current = {
+      bodyFrom: body.getBoundingClientRect().height,
+      topFrom: rect.top,
+      bottom: rect.top + rect.height,
+    }
+    setCollapsed(next)
+  }
+
+  /** Dismiss the panel after a short leave motion; aborted runs stay aborted. */
+  const requestClose = useCallback(() => {
+    runRef.current?.abort()
+    const panel = panelRef.current
+    if (panel === null || prefersReducedMotion()) {
+      onClose()
+      return
+    }
+    const leave = panel.animate(
+      [{ transform: 'none' }, { transform: 'translateY(6px) scale(0.98)' }],
+      { duration: 140, easing: 'ease-in' },
+    )
+    void leave.finished.then(() => onClose(), () => onClose())
+  }, [onClose])
+
   useLayoutEffect(() => {
     // A folded panel keeps its hand-set width while its height collapses to
     // the title bar, so the resized height applies only while expanded.
@@ -205,6 +243,18 @@ function OptimizePanel(props: {
       ? panelRef.current?.offsetHeight ?? 360
       : size?.height ?? panelRef.current?.offsetHeight ?? 360
     reposition(height)
+    const pending = foldAnimRef.current
+    foldAnimRef.current = null
+    const body = bodyRef.current
+    const panel = panelRef.current
+    if (pending !== null && body !== null && panel !== null) {
+      const bodyTo = body.getBoundingClientRect().height
+      const topTo = pending.bottom - panel.getBoundingClientRect().height
+      panel.animate([{ top: `${pending.topFrom}px` }, { top: `${topTo}px` }], { duration: 180, easing: 'ease' })
+      if (Math.abs(bodyTo - pending.bodyFrom) > 1) {
+        body.animate([{ height: `${pending.bodyFrom}px` }, { height: `${bodyTo}px` }], { duration: 180, easing: 'ease' })
+      }
+    }
   }, [reposition, phase, candidates, errors, collapsed, size])
 
   useEffect(() => {
@@ -320,8 +370,7 @@ function OptimizePanel(props: {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
       event.stopPropagation()
-      runRef.current?.abort()
-      onClose()
+      requestClose()
     }
     const onPointerDown = (event: MouseEvent): void => {
       const target = event.target as Node | null
@@ -337,7 +386,7 @@ function OptimizePanel(props: {
       document.removeEventListener('keydown', onKeyDown, true)
       document.removeEventListener('mousedown', onPointerDown, true)
     }
-  }, [anchorEl, onClose])
+  }, [anchorEl, requestClose])
 
   const applyCandidate = (text: string): void => {
     runRef.current?.abort()
@@ -414,7 +463,7 @@ function OptimizePanel(props: {
             'aria-label': collapsed ? '展开面板' : '折叠面板',
             'aria-expanded': !collapsed,
             title: collapsed ? '展开面板' : '折叠面板',
-            onClick: () => setCollapsed(open => !open),
+            onClick: toggleCollapsed,
           },
           React.createElement(CollapseIcon, { collapsed }),
         ),
@@ -425,10 +474,7 @@ function OptimizePanel(props: {
             className: 'dspo-btn dspo-btn-icon',
             'aria-label': '关闭',
             title: '关闭',
-            onClick: () => {
-              runRef.current?.abort()
-              onClose()
-            },
+            onClick: requestClose,
           },
           React.createElement(CloseIcon, null),
         ),
@@ -436,7 +482,7 @@ function OptimizePanel(props: {
     ),
     React.createElement(
       'div',
-      { className: 'dspo-panel-body', hidden: collapsed },
+      { ref: bodyRef, className: `dspo-panel-body${collapsed ? ' is-folded' : ''}` },
       phase === 'loading'
         ? React.createElement('div', { className: 'dspo-panel-loading' },
           React.createElement(SpinnerIcon, null),
@@ -446,10 +492,7 @@ function OptimizePanel(props: {
             {
               type: 'button',
               className: 'dspo-btn dspo-btn-quiet',
-              onClick: () => {
-                runRef.current?.abort()
-                onClose()
-              },
+              onClick: requestClose,
             },
             '取消',
           ),
@@ -600,20 +643,21 @@ function NullDockEntry() {
 /** Styles of the composer button, the preview panel, and the settings section. */
 const PAGE_STYLE = `
 @keyframes dsh-prompt-optimizer-spin { to { transform: rotate(360deg) } }
+@keyframes dspo-panel-enter { from { transform: translateY(6px) scale(0.98); } to { transform: none; } }
 
 .dspo-anchor { position: relative; display: inline-flex; }
-.dsh-prompt-optimizer-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: none; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; border-radius: 8px; }
+.dsh-prompt-optimizer-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: none; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; border-radius: 8px; transition: color 0.12s ease, background-color 0.12s ease; }
 .dsh-prompt-optimizer-button:hover:enabled { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); }
 .dsh-prompt-optimizer-button.is-open { color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-layer-2); }
 .dsh-prompt-optimizer-button:disabled { cursor: default; opacity: 0.45; }
 
-.dspo-panel { position: fixed; z-index: 9999; display: flex; flex-direction: column; max-height: min(60vh, 520px); background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; box-shadow: var(--dsw-shadow-lv3); overflow: hidden; font-family: var(--dsw-font-family); color: var(--dsw-alias-label-primary); }
+.dspo-panel { position: fixed; z-index: 9999; display: flex; flex-direction: column; max-height: min(60vh, 520px); background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; box-shadow: var(--dsw-shadow-lv3); overflow: hidden; font-family: var(--dsw-font-family); color: var(--dsw-alias-label-primary); animation: dspo-panel-enter 0.16s ease-out; }
 .dspo-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px 10px 28px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
 .dspo-panel-title { font-size: 13px; font-weight: 500; color: var(--dsw-alias-label-primary); }
 .dspo-panel-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .dspo-panel-template { width: auto; min-width: 96px; }
 .dspo-panel-body { display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow: auto; }
-.dspo-panel-body[hidden] { display: none; }
+.dspo-panel-body.is-folded { height: 0; flex: 0 0 auto; padding-top: 0; padding-bottom: 0; overflow: hidden; }
 .dspo-panel-loading { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dsw-alias-label-secondary); }
 .dspo-resize-grip { position: absolute; left: 0; top: 0; width: 16px; height: 16px; cursor: nwse-resize; border-left: 2px solid var(--dsw-alias-border-l2); border-top: 2px solid var(--dsw-alias-border-l2); border-radius: 10px 0 0 0; }
 .dspo-resize-grip[hidden] { display: none; }
@@ -644,7 +688,7 @@ const PAGE_STYLE = `
 .dspo-levels { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .dspo-level { font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
 .dspo-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.dspo-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 16px; font: inherit; font-size: 13px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; cursor: pointer; }
+.dspo-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 16px; font: inherit; font-size: 13px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; cursor: pointer; transition: color 0.12s ease, background-color 0.12s ease, border-color 0.12s ease; }
 .dspo-btn:hover:enabled { border-color: var(--dsw-alias-border-l2); }
 .dspo-btn.is-primary { color: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); }
 .dspo-btn-quiet { padding: 5px 10px; font-size: 12px; }
