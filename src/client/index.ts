@@ -192,7 +192,11 @@ function OptimizePanel(props: {
   }, [anchorEl, size, manual])
 
   useLayoutEffect(() => {
-    const height = size?.height ?? panelRef.current?.offsetHeight ?? 360
+    // A folded panel keeps its hand-set width while its height collapses to
+    // the title bar, so the resized height applies only while expanded.
+    const height = collapsed
+      ? panelRef.current?.offsetHeight ?? 360
+      : size?.height ?? panelRef.current?.offsetHeight ?? 360
     reposition(height)
   }, [reposition, phase, candidates, errors, collapsed, size])
 
@@ -349,7 +353,7 @@ function OptimizePanel(props: {
         top: rect.top,
         left: rect.left,
         width: rect.width,
-        ...size === null ? {} : { height: size.height, maxHeight: 'none' },
+        ...size === null || collapsed ? {} : { height: size.height, maxHeight: 'none' },
       },
     },
     React.createElement(
