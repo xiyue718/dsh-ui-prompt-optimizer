@@ -96,10 +96,22 @@ function CopyIcon() {
   )
 }
 
+function CollapseIcon({ collapsed }: { collapsed: boolean }) {
+  return React.createElement(Icon, {
+    style: { transform: collapsed ? 'rotate(-90deg)' : 'none', transition: 'transform 0.15s ease' },
+  },
+    React.createElement('path', { d: 'M6 9l6 6 6-6' }),
+  )
+}
+
 /** The distance from the anchor that keeps the panel inside the viewport. */
 const PANEL_MARGIN = 8
 /** The panel width before the viewport shrinks it. */
 const PANEL_WIDTH = 440
+/** The smallest panel a resize gesture may produce. */
+const MIN_PANEL_WIDTH = 300
+/** The shortest panel a resize gesture may produce. */
+const MIN_PANEL_HEIGHT = 200
 /** Extra milliseconds the browser waits beyond the Host's per-candidate deadline. */
 const CLIENT_WATCHDOG_MARGIN = 30_000
 
@@ -110,21 +122,25 @@ interface PanelRect {
   width: number
 }
 
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
+
 /**
  * Place the panel above the anchor when it fits, otherwise below it, clamped
  * into the viewport. The panel measures itself after first paint.
  */
-function panelRect(anchor: DOMRect, height: number): PanelRect {
-  const width = Math.min(PANEL_WIDTH, window.innerWidth - PANEL_MARGIN * 2)
+function panelRect(anchor: DOMRect, width: number, height: number): PanelRect {
+  const fittedWidth = Math.min(width, window.innerWidth - PANEL_MARGIN * 2)
   const left = Math.min(
-    Math.max(PANEL_MARGIN, anchor.right - width),
-    Math.max(PANEL_MARGIN, window.innerWidth - width - PANEL_MARGIN),
+    Math.max(PANEL_MARGIN, anchor.right - fittedWidth),
+    Math.max(PANEL_MARGIN, window.innerWidth - fittedWidth - PANEL_MARGIN),
   )
   const above = anchor.top - height - PANEL_MARGIN
   const top = above >= PANEL_MARGIN
     ? above
     : Math.min(anchor.bottom + PANEL_MARGIN, Math.max(PANEL_MARGIN, window.innerHeight - height - PANEL_MARGIN))
-  return { top, left, width }
+  return { top, left, width: fittedWidth }
 }
 
 type PanelPhase = 'loading' | 'ready' | 'error'
@@ -149,16 +165,18 @@ function OptimizePanel(props: {
   const [timeoutMs, setTimeoutMs] = useState(60_000)
   const [copied, setCopied] = useState<number | null>(null)
   const [generatedFrom, setGeneratedFrom] = useState<string | null>(null)
-  const [rect, setRect] = useState<PanelRect>(() => panelRect(anchorEl.getBoundingClientRect(), 360))
+  const [collapsed, setCollapsed] = useState(false)
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null)
+  const [rect, setRect] = useState<PanelRect>(() => panelRect(anchorEl.getBoundingClientRect(), PANEL_WIDTH, 360))
 
   const reposition = useCallback((height: number) => {
-    setRect(panelRect(anchorEl.getBoundingClientRect(), height))
-  }, [anchorEl])
+    setRect(panelRect(anchorEl.getBoundingClientRect(), size?.width ?? PANEL_WIDTH, height))
+  }, [anchorEl, size])
 
   useLayoutEffect(() => {
-    const height = panelRef.current?.offsetHeight ?? 360
+    const height = size?.height ?? panelRef.current?.offsetHeight ?? 360
     reposition(height)
-  }, [reposition, phase, candidates, errors])
+  }, [reposition, phase, candidates, errors, collapsed, size])
 
   useEffect(() => {
     const handler = (): void => { reposition(panelRef.current?.offsetHeight ?? 360) }
@@ -169,6 +187,30 @@ function OptimizePanel(props: {
       window.removeEventListener('scroll', handler, true)
     }
   }, [reposition])
+
+  /** Grow or shrink the panel from its corner, keeping it inside the viewport. */
+  const startResize = (event: React.PointerEvent<HTMLDivElement>): void => {
+    event.preventDefault()
+    const grip = event.currentTarget
+    const startWidth = size?.width ?? panelRef.current?.offsetWidth ?? PANEL_WIDTH
+    const startHeight = size?.height ?? panelRef.current?.offsetHeight ?? 360
+    const startX = event.clientX
+    const startY = event.clientY
+    grip.setPointerCapture(event.pointerId)
+    const onMove = (move: PointerEvent): void => {
+      setSize({
+        width: clamp(startWidth + move.clientX - startX, MIN_PANEL_WIDTH, window.innerWidth - PANEL_MARGIN * 2),
+        height: clamp(startHeight + move.clientY - startY, MIN_PANEL_HEIGHT, window.innerHeight - PANEL_MARGIN * 2),
+      })
+    }
+    const onUp = (): void => {
+      grip.releasePointerCapture(event.pointerId)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
 
   const run = useCallback(async (selected: string | null, count: number, deadlineMs: number): Promise<void> => {
     runRef.current?.abort()
@@ -270,10 +312,15 @@ function OptimizePanel(props: {
     'div',
     {
       ref: panelRef,
-      className: 'dspo-panel',
+      className: `dspo-panel${collapsed ? ' is-collapsed' : ''}`,
       role: 'dialog',
       'aria-label': '提示词优化预览',
-      style: { top: rect.top, left: rect.left, width: rect.width },
+      style: {
+        top: rect.top,
+        left: rect.left,
+        width: rect.width,
+        ...size === null ? {} : { height: size.height, maxHeight: 'none' },
+      },
     },
     React.createElement(
       'div',
@@ -317,6 +364,19 @@ function OptimizePanel(props: {
           {
             type: 'button',
             className: 'dspo-btn dspo-btn-quiet',
+            'aria-label': collapsed ? '展开面板' : '折叠面板',
+            'aria-expanded': !collapsed,
+            title: collapsed ? '展开面板' : '折叠面板',
+            onClick: () => setCollapsed(open => !open),
+          },
+          React.createElement(CollapseIcon, { collapsed }),
+          collapsed ? '展开' : '折叠',
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            className: 'dspo-btn dspo-btn-quiet',
             'aria-label': '关闭',
             onClick: () => {
               runRef.current?.abort()
@@ -329,7 +389,7 @@ function OptimizePanel(props: {
     ),
     React.createElement(
       'div',
-      { className: 'dspo-panel-body' },
+      { className: 'dspo-panel-body', hidden: collapsed },
       phase === 'loading'
         ? React.createElement('div', { className: 'dspo-panel-loading' },
           React.createElement(SpinnerIcon, null),
@@ -376,6 +436,13 @@ function OptimizePanel(props: {
         ),
       )),
     ),
+    React.createElement('div', {
+      className: 'dspo-resize-grip',
+      hidden: collapsed,
+      title: '拖拽调整面板大小',
+      'aria-label': '拖拽调整面板大小',
+      onPointerDown: startResize,
+    }),
   )
 }
 
@@ -493,13 +560,16 @@ const PAGE_STYLE = `
 .dsh-prompt-optimizer-button.is-open { color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-layer-2); }
 .dsh-prompt-optimizer-button:disabled { cursor: default; opacity: 0.45; }
 
-.dspo-panel { position: fixed; z-index: 9999; display: flex; flex-direction: column; max-height: min(60vh, 520px); background: var(--dsw-menu-surface-fill, var(--dsw-alias-bg-layer-1)); border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; box-shadow: 0 12px 32px rgb(0 0 0 / 18%); overflow: hidden; font-family: var(--dsw-font-family); color: var(--dsw-alias-label-primary); }
+.dspo-panel { position: fixed; z-index: 9999; display: flex; flex-direction: column; max-height: min(60vh, 520px); background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; box-shadow: var(--dsw-shadow-lv3); overflow: hidden; font-family: var(--dsw-font-family); color: var(--dsw-alias-label-primary); }
 .dspo-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
 .dspo-panel-title { font-size: 13px; font-weight: 500; color: var(--dsw-alias-label-primary); }
 .dspo-panel-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .dspo-panel-template { width: auto; min-width: 96px; }
 .dspo-panel-body { display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow: auto; }
+.dspo-panel-body[hidden] { display: none; }
 .dspo-panel-loading { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dsw-alias-label-secondary); }
+.dspo-resize-grip { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; border-right: 2px solid var(--dsw-alias-border-l2); border-bottom: 2px solid var(--dsw-alias-border-l2); border-radius: 0 0 10px 0; }
+.dspo-resize-grip[hidden] { display: none; }
 
 .dspo-candidate { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-2); }
 .dspo-candidate-text { margin: 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-primary); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow: auto; }
