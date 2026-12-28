@@ -1,6 +1,6 @@
 {
   "name": "@dsh-external/ui-prompt-optimizer",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Composer button that previews optimized prompt candidates before replacing the draft, with settings for the optimization model, prompts, templates, and generation limits",
   "private": true,
   "type": "module",
@@ -10,6 +10,7 @@
   "files": [
     "lib",
     "locale",
+    "docs",
     "icon.svg",
     "cordis.patch.yml"
   ],

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360" font-family="Microsoft YaHei, Segoe UI, sans-serif">
+  <rect width="640" height="360" rx="12" fill="#f1f3fa" />
+
+  <!-- Header -->
+  <rect x="32" y="28" width="4" height="16" rx="2" fill="#6274dc" />
+  <text x="44" y="41" font-size="15" font-weight="600" fill="#202840">提示词优化</text>
+  <text x="44" y="58" font-size="10" fill="#46536a">发送前预览 · 多候选择优替换 · 模板与自定义风格</text>
+
+  <!-- Main stage -->
+  <rect x="32" y="72" width="576" height="236" rx="13" fill="#ffffff" stroke="#d8dfef" />
+  <path d="M336 88 V292" stroke="#e2e7f3" />
+
+  <!-- Left: draft -->
+  <circle cx="58" cy="100" r="8" fill="#eaf0ff" />
+  <text x="58" y="103.5" font-size="9" font-weight="600" fill="#3f54b6" text-anchor="middle">1</text>
+  <text x="72" y="104" font-size="11" font-weight="600" fill="#202840">输入草稿</text>
+  <rect x="50" y="118" width="262" height="58" rx="8" fill="#f7f9fc" stroke="#e2e7f3" />
+  <text x="62" y="138" font-size="10" fill="#46536a">帮我查一下天气，礼貌一点</text>
+  <rect x="62" y="148" width="180" height="5" rx="2.5" fill="#e7edf5" />
+  <rect x="62" y="158" width="120" height="5" rx="2.5" fill="#e7edf5" />
+  <rect x="50" y="188" width="96" height="26" rx="13" fill="#3f54b6" />
+  <path d="M66 195.5Q66.78 200.22 71.5 201Q66.78 201.78 66 206.5Q65.22 201.78 60.5 201Q65.22 200.22 66 195.5Z" fill="#ffffff" />
+  <text x="80" y="205" font-size="9.5" fill="#ffffff">优化提示词</text>
+  <text x="154" y="205" font-size="9" fill="#8ca1cf">点击星形按钮</text>
+  <rect x="50" y="228" width="104" height="20" rx="10" fill="#e7f5ee" />
+  <text x="102" y="241.5" font-size="8.5" fill="#318260" text-anchor="middle">✓ 已替换草稿</text>
+  <text x="50" y="270" font-size="9" fill="#8ca1cf">确认之前不会改动你的草稿</text>
+
+  <!-- Connector -->
+  <path d="M324 196 l10 10 l-10 10" stroke="#8ca1cf" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Right: preview panel -->
+  <circle cx="360" cy="100" r="8" fill="#eaf0ff" />
+  <text x="360" y="103.5" font-size="9" font-weight="600" fill="#3f54b6" text-anchor="middle">2</text>
+  <text x="374" y="104" font-size="11" font-weight="600" fill="#202840">优化预览</text>
+  <rect x="352" y="118" width="244" height="76" rx="8" fill="#eaf0ff" stroke="#c8d1ed" />
+  <text x="364" y="136" font-size="9" font-weight="600" fill="#3f54b6">候选 1</text>
+  <text x="364" y="151" font-size="9" fill="#202840">请查询天气预报；先确认地点与时间范围。</text>
+  <text x="364" y="164" font-size="9" fill="#202840">输出按日期列表，并附穿衣建议。</text>
+  <rect x="364" y="170" width="52" height="16" rx="8" fill="#3f54b6" />
+  <text x="390" y="181" font-size="8.5" fill="#ffffff" text-anchor="middle">使用</text>
+  <text x="428" y="181" font-size="8.5" fill="#46536a">复制</text>
+  <rect x="352" y="202" width="244" height="76" rx="8" fill="#f7f9fc" stroke="#e2e7f3" />
+  <text x="364" y="220" font-size="9" font-weight="600" fill="#8ca1cf">候选 2</text>
+  <text x="364" y="235" font-size="9" fill="#46536a">帮我查今天到未来三天的天气；</text>
+  <text x="364" y="248" font-size="9" fill="#46536a">用表格给出气温、风力与空气质量。</text>
+  <rect x="364" y="254" width="52" height="16" rx="8" fill="#ffffff" stroke="#c8d1ed" />
+  <text x="390" y="265" font-size="8.5" fill="#46536a" text-anchor="middle">使用</text>
+  <text x="428" y="265" font-size="8.5" fill="#46536a">复制</text>
+  <rect x="352" y="286" width="64" height="16" rx="8" fill="#ffffff" stroke="#c8d1ed" />
+  <text x="384" y="297" font-size="8.5" fill="#46536a" text-anchor="middle">↻ 换一批</text>
+
+  <!-- Feature chips -->
+  <rect x="32" y="322" width="130" height="24" rx="12" fill="#ffffff" stroke="#d8dfef" />
+  <text x="97" y="337.5" font-size="9.5" fill="#46536a" text-anchor="middle">预览后替换</text>
+  <rect x="174" y="322" width="130" height="24" rx="12" fill="#ffffff" stroke="#d8dfef" />
+  <text x="239" y="337.5" font-size="9.5" fill="#46536a" text-anchor="middle">多候选择优</text>
+  <rect x="316" y="322" width="130" height="24" rx="12" fill="#ffffff" stroke="#d8dfef" />
+  <text x="381" y="337.5" font-size="9.5" fill="#46536a" text-anchor="middle">模板与风格</text>
+  <rect x="458" y="322" width="150" height="24" rx="12" fill="#ffffff" stroke="#d8dfef" />
+  <text x="533" y="337.5" font-size="9.5" fill="#46536a" text-anchor="middle">并发 / 超时可控</text>
+</svg>
