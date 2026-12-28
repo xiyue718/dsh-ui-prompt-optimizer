@@ -1,1 +1,1 @@
-![Prompt Optimizer: preview candidates before replacing the draft](preview.svg)
+![Prompt Optimizer: preview candidates before replacing the draft](preview.en.png)
