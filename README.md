@@ -4,73 +4,79 @@
 
 ## 介绍
 
-`ui-prompt-optimizer` 是 DSH Web 客户端的“优化提示词”插件。它在会话聊天输入区添加一个仅图标的按钮，点击后把当前未发送的草稿发送到本插件的 host API，由当前默认模型优化后替换聊天框中的原文；按钮同时变成“撤回”图标，再次点击会恢复原始提示词。
+`ui-prompt-optimizer` 是 DSH 客户端的「优化提示词」插件。它在会话聊天输入区添加一个图标按钮，点击后打开**优化预览面板**：由所选模型把当前未发送的草稿改写成一个或多个候选版本，你可以先预览、换一批、切换改写模板，确认后才替换聊天框里的原文；替换后按钮变为「撤回」，一键恢复原始提示词。
 
-本插件是 **Web 客户端插件**，只对 DSH 的浏览器界面生效。TUI、ACP、headless 等非 Web 客户端不会显示该按钮，也不会加载浏览器侧 UI。
+适配 **DSH 0.4.0-rc.1**，亮色与暗色主题均可正常显示。本插件是 **Web 客户端插件**，对 DSH 的 Web 与桌面端界面生效；TUI、ACP、headless 等非 Web 客户端不加载浏览器侧 UI。
 
 ## 安装
 
-### dsh 命令安装（项目官方方式）
-
-如果你已安装 `dsh` CLI，可以按项目官方教程使用 `dsh plugin` 命令安装：
-
 ```bash
-# 从本地插件目录安装
-dsh plugin --profile web add C:/Users/<user>/.dsh/plugins/ui-prompt-optimizer
+# 构建（Node.js 22/24+，不需要额外的 dsh 源码 checkout）
+npm install
+npm run build
 
-# 或从 GitHub 仓库安装
-dsh plugin --profile web add github:xiyue718/dsh-ui-prompt-optimizer
+# 从本地目录安装到 profile（或用生成的 tgz）
+dsh plugin --profile desktop add E:/Git/dsh-plugin/ui-prompt-optimizer
 ```
 
-安装后启动：
+也可以在 DSH 的「插件」页安装，或用打包文件：
 
 ```bash
-dsh --profile web
+npm pack   # 生成 dsh-external-ui-prompt-optimizer-<版本>.tgz
 ```
 
-查看组合配置：
-
-```bash
-dsh --profile web --dump-config
-```
-
-详细命令说明见项目文档：`docs/user/develop/basic/publish.md`。
-
-构建产物：host 为**自包含**的 `lib/index.js`，client 为 `lib/client.js`，打包文件为 `dsh-external-ui-prompt-optimizer-0.2.0.tgz`。
-
-安装前先构建一次：`DSH_CHECKOUT=<dsh 源码 checkout> bash scripts/build.sh`。官方渠道把插件装进 profile 后，宿主只从插件自身目录解析运行期依赖，所以 host 半由 tsdown 打包成自包含模块（内联 schemastery、zod 与 `@deepseek-ai/dsh-*` helper）；未打包的 `lib/index.js` 会让该行以 `failed to import` 停用。
+构建产物：host 为**自包含**的 `lib/index.js`（内联 zod 与 `@deepseek-ai/dsh-*` helper），client 为 `lib/client.js`。官方渠道把插件装进 profile 后，宿主只从插件自身目录解析运行期依赖，未打包的 `lib/index.js` 会让该行以 `failed to import` 停用。
 
 ## 使用
 
-1. 启动 DSH Web 客户端并进入一个会话。
-2. 在聊天框输入尚未发送的提示词。
-3. 点击输入区工具行中的“优化提示词”图标（无文字，形似魔法棒/星形）。
-4. 等待模型返回；聊天框内容会被替换为优化后的提示词。
-5. 如果对结果不满意，点击变成“撤回”图标的按钮，恢复原始提示词。
-6. 确认后正常发送即可。
+1. 启动 DSH 并进入一个会话。
+2. 在聊天框输入尚未发送的草稿。
+3. 点击输入区工具行中的「优化提示词」星形按钮。
+4. 在弹出的**优化预览面板**中等待候选生成；可选择改写模板、点击「换一批」重新生成。
+5. 在候选卡片上点「使用此版本」才会替换草稿；「复制」可复制单个候选；「关闭」或 `Esc` 放弃本次优化。
+6. 替换后按钮变为「撤回」图标，点击恢复原始提示词，确认后正常发送即可。
+
+生成失败、超时或部分候选失败都会在面板内直接显示原因，不会静默无反应；关闭面板会取消仍在生成的请求。
 
 ## 设置
 
-DSH Web 设置 → **提示词优化**。
+设置 → **提示词优化**（亮/暗主题均可读）。
 
 | 配置项 | 控件 | 说明 |
 |---|---|---|
-| 优化模型 | 下拉选择 | 「跟随默认模型选择」或任意已注册的 provider/model；默认跟随 `agent-default-model` |
-| 思考强度 | 分级选择器 | 「跟随模型默认」或所选模型提供的档位（如 `off`/`low`/`medium`/`high`），列表中逐档说明对速度与质量的影响 |
+| 优化模型 | 下拉选择 | 「跟随默认模型选择」或任意已注册的 provider/model |
+| 思考强度 | 分级选择器 | 「跟随模型默认」或所选模型提供的档位，逐档说明速度与质量 |
+| 系统提示词 | 多行文本 | 自定义改写用的系统提示词；留空使用内置提示词 |
+| 风格要求 | 预设 + 文本 | 简洁 / 详细 / 结构化 / 委婉礼貌 / 保留原风格，可再手动改写 |
+| 提示词模板 | 列表 | 命名保存常用改写要求，在预览面板里按次选用 |
+| 候选版本数 | 下拉 | 一次优化生成 1–8 个候选 |
+| 并发请求数 | 下拉 | 同时生成的候选数量 1–8 |
+| 单个候选超时 | 数字（秒） | 5–300 秒；超时候选计为失败，其余照常返回 |
 
-- 页面加载时读取已保存配置并回显到控件；「保存设置」与「恢复默认」完成后显示提示文字。
 - 配置保存在**部署侧**（所有会话、所有浏览器共用）；浏览器另存一份本地镜像，只用于首屏立即回显。
-- 保存后下一次点击「优化提示词」立即使用新配置，无需重启。
+- 保存后下一次优化立即使用新配置，无需重启。
 - 未挂载存储服务的部署只能读取，保存按钮会禁用并给出说明。
 
 ### 数据结构与存储键
 
 ```ts
 interface PromptOptimizerConfig {
-  /** 优化路由；null = 跟随 agent-default-model 的默认选择 */
+  /** 优化路由；null = 跟随默认模型选择 */
   model: { provider: string; model: string } | null
-  /** 思考强度 id；null = 跟随有效模型自身的默认档 */
+  /** 思考强度 id；null = 跟随有效模型默认档 */
   reasoningEffort: string | null
+  /** 完整系统提示词覆盖；null = 内置提示词 */
+  systemPrompt: string | null
+  /** 追加在系统提示词后的风格要求；null = 无 */
+  style: string | null
+  /** 命名改写模板 */
+  templates: { id: string; name: string; instruction: string }[]
+  /** 一次生成的候选数（1-8） */
+  candidateCount: number
+  /** 同时生成的候选数（1-8） */
+  concurrency: number
+  /** 单个候选超时（毫秒，5000-300000） */
+  timeoutMs: number
 }
 ```
 
@@ -81,22 +87,20 @@ interface PromptOptimizerConfig {
 | 行键（单例） | `default` |
 | 浏览器镜像（localStorage） | `dsh-external/ui-prompt-optimizer/config` |
 
-默认值：`{ "model": null, "reasoningEffort": null }`。
+旧版本保存的配置无需迁移：新增字段按默认值补齐（候选 2 个、并发 2、单候选超时 60 秒）。
 
 ## 功能
 
-- 按钮位置：会话聊天输入区的 composer 工具行，无文字，只有 SVG 图标。
-- 初始状态：有非空草稿且未在发送时可用，点击后调用模型优化。
-- 优化状态：按钮显示动态旋转的加载图标并禁用，避免重复点击。
-- 优化完成：草稿被替换为优化后的提示词，按钮变成“撤回”图标。
-- 撤回：点击后恢复点击优化时保存的原始提示词，按钮回到“优化”图标。
-- 保护：优化请求返回前如果用户修改了草稿，则不会用结果覆盖用户新内容。
-- 自动复位：发送消息或清空草稿后，按钮回到初始状态。
-- 运行依赖：DSH Web 客户端正在运行；已配置默认模型（`agent-default-model`）；已配置对应模型的 API Key；Host 侧服务可用（`webServer`、`llm`、`agentDefaultModel`）。
+- **预览后替换**：候选先在浮层面板预览，点「使用此版本」才写入草稿；面板不覆盖用户在生成期间的新输入。
+- **多候选**：一次生成多个改写版本并排对比，可「换一批」。
+- **模板与风格**：系统提示词、风格要求、命名模板三级定制，模板在预览面板按次选用。
+- **并发与超时**：候选按并发上限并行生成，每个候选有独立时限；断开连接或关闭面板会中止全部在途生成；部分失败返回成功的候选并注明失败原因。
+- **撤回**：替换后一键恢复原始提示词；清空草稿自动复位。
+- **主题适配**：全部使用 DSH 双主题 token（`--dsw-alias-*`），无亮色回退值，亮/暗主题下均清晰可读。
 
 ### Host API
 
-插件内部使用以下接口，普通用户不需要直接调用。
+插件内部使用以下接口，普通用户不需要直接调用。桌面端与 Web 端经同一 webServer 路由访问（桌面端由 `dsh-app://app` 代理并携带登录凭据）。
 
 **优化提示词**
 
@@ -105,7 +109,27 @@ POST /@dsh-external/ui-prompt-optimizer/api/optimize
 Content-Type: application/json
 ```
 
-请求体 `{ "prompt": "要优化的提示词" }`；成功响应 `{ "optimized": "优化后的提示词" }`；失败响应 `{ "error": "…" }`（传输层失败会附带底层 cause）。
+请求体：
+
+```json
+{
+  "prompt": "要优化的草稿",
+  "candidates": 2,
+  "templateId": null,
+  "style": null,
+  "systemPrompt": null
+}
+```
+
+`candidates`（1-8）、`templateId`、`style`、`systemPrompt` 均可省略，省略时使用已保存设置。
+
+成功响应：
+
+```json
+{ "candidates": ["候选一", "候选二"], "errors": [], "optimized": "候选一" }
+```
+
+全部失败返回 `502` 并附 `errors`；请求非法返回 `400`；没有可用模型返回 `503`。
 
 **读取设置**
 
@@ -113,58 +137,37 @@ Content-Type: application/json
 GET /@dsh-external/ui-prompt-optimizer/api/config
 ```
 
-```json
-{
-  "config": { "model": null, "reasoningEffort": null },
-  "defaults": { "model": null, "reasoningEffort": null },
-  "selection": { "provider": "setp-fun", "model": "step-5-preview", "reasoningEffort": "high" },
-  "storage": true
-}
-```
+返回 `{ "config": …, "defaults": …, "selection": …, "storage": true }`。
 
-**保存设置**
+**保存 / 恢复设置**
 
 ```http
-PUT /@dsh-external/ui-prompt-optimizer/api/config
-Content-Type: application/json
-```
-
-请求体即配置对象。模型路由未知、或强度不在该模型可选档位内时返回 `400` 并说明允许值，例如：
-
-```json
-{ "error": "reasoningEffort must be one of off, low, medium, high for setp-fun/step-5-preview" }
-```
-
-**恢复默认**
-
-```http
+PUT    /@dsh-external/ui-prompt-optimizer/api/config
 DELETE /@dsh-external/ui-prompt-optimizer/api/config
 ```
 
-**可选模型与档位**
+**模型目录**
 
 ```http
 GET /@dsh-external/ui-prompt-optimizer/api/models
 ```
 
-```json
-{
-  "providers": [
-    {
-      "id": "setp-fun",
-      "name": "Step",
-      "models": [
-        { "id": "step-5-preview", "name": "Step-5-Preview", "efforts": [{ "id": "low", "name": "Low" }] }
-      ]
-    }
-  ]
-}
+返回各 provider 的模型与思考档位。
+
+## 开发
+
+```bash
+npm install        # 依赖固定对齐 DSH 0.4.0-rc.1（dsh-llm / dsh-storage-domain 0.4.0-rc.1、React 19）
+npm run typecheck  # host（tsc）+ client（tsc）双侧类型检查
+npm run build      # tsc 产出类型声明，tsdown 打包 host 自包含 bundle 与 client bundle
 ```
 
-## 原理
+| 文件 | 职责 |
+|---|---|
+| `src/shared.ts` | 双半共享的配置契约、默认值、风格预设、系统提示词装配 |
+| `src/index.ts` | Host 半：设置存储、模型目录、候选并发生成（超时/中止） |
+| `src/client/index.ts` | 浏览器半：按钮、优化预览面板、主题化样式 |
+| `src/client/settings.ts` | 设置页 |
+| `src/client/api.ts` | Host API 的类型化封装 |
 
-插件由 host 和 client 两部分组成。
-
-Client 侧在聊天输入区的 composer 工具行添加“优化提示词”按钮。点击后，client 保存当前原始草稿并调用 Host API；请求期间按钮显示动态加载图标并禁用；返回成功后替换聊天框内容并切换到“撤回”状态；点击“撤回”时恢复保存的原始草稿。
-
-Host 侧暴露设置与优化两组接口。优化时先读取已保存的设置：模型取 `config.model`，未配置则回落到 `agentDefaultModel.currentSelection()`；思考强度取 `config.reasoningEffort`，未配置时只在「跟随默认模型」模式下沿用默认选择里的强度（显式选定模型时不再沿用，避免把另一个模型的档位套上去）。随后使用固定的系统提示词（“你是一个提示词优化助手……”）调用 `ctx.llm.stream`，温度 0.3、上限 2048 token。设置持久化在 `dsh_external_prompt_optimizer` 存储域的 `config` 表；模型与档位清单实时取自 `ctx.llm.listProviders()`、`listModels()` 与 `resolveModelInfo()`。
+兼容性：DSH `0.4.0-rc.1`（已实测）；`webServer`/`llm`/`storageDomain`/`agentDefaultModel` 服务与 composer/设置 slot 均按 0.4.0-rc.1 契约使用。

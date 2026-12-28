@@ -1,64 +1,17 @@
 /**
  * @dsh-external/ui-prompt-optimizer — settings section.
- * Renders the optimization-model and reasoning-effort controls for the
- * `settings.section` seat, loading and saving them through the host's own
- * settings API. The durable document lives on the Host; this page keeps a
- * browser mirror only so the form paints the last known values immediately.
+ * Renders the optimization model, system prompt, style, templates, and
+ * generation limits for the `settings.section` seat, loading and saving them
+ * through the plugin's own Host API. The durable document lives on the Host;
+ * this page keeps a browser mirror only so the form paints the last known
+ * values immediately.
  */
 import React, { useEffect, useState } from 'react'
-
-const API_PREFIX = '/@dsh-external/ui-prompt-optimizer/api'
-const CONFIG_URL = `${API_PREFIX}/config`
-const MODELS_URL = `${API_PREFIX}/models`
+import { ApiError, fetchConfig, fetchModels, resetConfig, saveConfig, type ConfigResponse, type ModelOption, type ProviderOption, type SelectionInfo } from './api.ts'
+import { DEFAULT_CONFIG, LIMITS, STYLE_PRESETS, type ModelRef, type PromptOptimizerConfig, type PromptTemplate } from '../shared.ts'
 
 /** Browser mirror key of the Host-owned settings document. */
 export const CACHE_KEY = 'dsh-external/ui-prompt-optimizer/config'
-
-/** One explicit provider/model route. */
-interface ModelRef {
-  /** Provider route key. */
-  provider: string
-  /** Provider-owned model id. */
-  model: string
-}
-
-/** The settings document this page edits. */
-interface OptimizerConfig {
-  /** Optimization route, or `null` to follow the default model selection. */
-  model: ModelRef | null
-  /** Reasoning effort id, or `null` to follow the effective model's default. */
-  reasoningEffort: string | null
-}
-
-/** One selectable reasoning level. */
-interface EffortOption {
-  id: string
-  name: string
-  description?: string
-}
-
-/** One selectable model. */
-interface ModelOption {
-  id: string
-  name: string
-  description?: string
-  efforts: EffortOption[]
-  defaultEffort?: string
-}
-
-/** One provider route with its models. */
-interface ProviderOption {
-  id: string
-  name: string
-  models: ModelOption[]
-}
-
-interface ConfigResponse {
-  config: OptimizerConfig
-  defaults: OptimizerConfig
-  selection: (ModelRef & { reasoningEffort?: string }) | null
-  storage: boolean
-}
 
 /** What each reasoning level costs in latency and buys in quality. */
 const EFFORT_HELP: Record<string, string> = {
@@ -73,12 +26,19 @@ const EFFORT_HELP: Record<string, string> = {
 
 const FOLLOW_LABEL = '跟随模型默认'
 
-function helpOf(effort: EffortOption): string {
+/** One selectable reasoning level. */
+interface EffortChoice {
+  id: string | null
+  name: string
+  help: string
+}
+
+function helpOf(effort: { id: string; description?: string }): string {
   return EFFORT_HELP[effort.id] ?? effort.description ?? '该档位由模型提供。'
 }
 
 /** The route the current draft settings would run on. */
-function effectiveRef(config: OptimizerConfig, selection: ConfigResponse['selection']): ModelRef | undefined {
+function effectiveRef(config: PromptOptimizerConfig, selection: SelectionInfo): ModelRef | undefined {
   if (config.model !== null) return config.model
   return selection === null ? undefined : { provider: selection.provider, model: selection.model }
 }
@@ -94,19 +54,19 @@ function findModel(providers: ProviderOption[], ref: ModelRef | undefined): { pr
   return provider === undefined || model === undefined ? undefined : { provider, model }
 }
 
-function readCache(): OptimizerConfig | undefined {
+function readCache(): PromptOptimizerConfig | undefined {
   try {
     const raw = window.localStorage.getItem(CACHE_KEY)
     if (raw === null) return undefined
-    const parsed = JSON.parse(raw) as OptimizerConfig
-    return typeof parsed === 'object' && parsed !== null ? parsed : undefined
+    const parsed = JSON.parse(raw) as PromptOptimizerConfig
+    return typeof parsed === 'object' && parsed !== null ? { ...DEFAULT_CONFIG, ...parsed } : undefined
   } catch {
     // A blocked or unreadable store only costs the first-paint shortcut.
     return undefined
   }
 }
 
-function writeCache(config: OptimizerConfig): void {
+function writeCache(config: PromptOptimizerConfig): void {
   try {
     window.localStorage.setItem(CACHE_KEY, JSON.stringify(config))
   } catch {
@@ -114,12 +74,10 @@ function writeCache(config: OptimizerConfig): void {
   }
 }
 
-async function readJson(response: Response): Promise<any> {
-  try {
-    return await response.json()
-  } catch {
-    return {}
-  }
+function newTemplateId(): string {
+  return typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `t-${Date.now()}-${Math.floor(Math.random() * 1e6)}`
 }
 
 type Status = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved'; text: string } | { kind: 'failed'; text: string }
@@ -132,38 +90,41 @@ export function PromptOptimizerSection(): React.ReactElement {
   const [loading, setLoading] = useState(true)
   const [storage, setStorage] = useState(true)
   const [providers, setProviders] = useState<ProviderOption[]>([])
-  const [selection, setSelection] = useState<ConfigResponse['selection']>(null)
-  const [saved, setSaved] = useState<OptimizerConfig>(() => readCache() ?? { model: null, reasoningEffort: null })
-  const [config, setConfig] = useState<OptimizerConfig>(() => readCache() ?? { model: null, reasoningEffort: null })
+  const [selection, setSelection] = useState<SelectionInfo>(null)
+  const [saved, setSaved] = useState<PromptOptimizerConfig>(() => readCache() ?? { ...DEFAULT_CONFIG })
+  const [config, setConfig] = useState<PromptOptimizerConfig>(() => readCache() ?? { ...DEFAULT_CONFIG })
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
   const [error, setError] = useState<string | undefined>(undefined)
 
   useEffect(() => {
     let live = true
+    const controller = new AbortController()
     const load = async (): Promise<void> => {
       try {
-        const [configResponse, modelsResponse] = await Promise.all([fetch(CONFIG_URL), fetch(MODELS_URL)])
+        const [configResponse, modelsResponse] = await Promise.all([
+          fetchConfig(controller.signal),
+          fetchModels(controller.signal).catch(() => ({ providers: [] as ProviderOption[] })),
+        ])
         if (!live) return
-        if (!configResponse.ok) throw new Error(`加载设置失败（HTTP ${configResponse.status}）`)
-        const configBody = await readJson(configResponse) as ConfigResponse
-        const modelsBody = await readJson(modelsResponse) as { providers?: ProviderOption[] }
-        if (!live) return
-        setProviders(modelsBody.providers ?? [])
-        setSelection(configBody.selection ?? null)
-        setStorage(configBody.storage !== false)
-        setSaved(configBody.config)
-        setConfig(configBody.config)
-        writeCache(configBody.config)
+        setProviders(modelsResponse.providers)
+        setSelection(configResponse.selection)
+        setStorage(configResponse.storage !== false)
+        setSaved(configResponse.config)
+        setConfig(configResponse.config)
+        writeCache(configResponse.config)
         setError(undefined)
       } catch (failure) {
-        if (!live) return
-        setError(failure instanceof Error ? failure.message : String(failure))
+        if (!live || controller.signal.aborted) return
+        setError(failure instanceof ApiError ? failure.message : String(failure))
       } finally {
         if (live) setLoading(false)
       }
     }
     void load()
-    return () => { live = false }
+    return () => {
+      live = false
+      controller.abort()
+    }
   }, [])
 
   useEffect(() => {
@@ -174,7 +135,7 @@ export function PromptOptimizerSection(): React.ReactElement {
 
   const effective = effectiveRef(config, selection)
   const resolved = findModel(providers, effective)
-  const levels: { id: string | null; name: string; help: string }[] = [
+  const levels: EffortChoice[] = [
     {
       id: null,
       name: FOLLOW_LABEL,
@@ -193,34 +154,26 @@ export function PromptOptimizerSection(): React.ReactElement {
   const save = async (): Promise<void> => {
     setStatus({ kind: 'saving' })
     try {
-      const response = await fetch(CONFIG_URL, {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(config),
-      })
-      const body = await readJson(response)
-      if (!response.ok) throw new Error(typeof body.error === 'string' ? body.error : `保存失败（HTTP ${response.status}）`)
+      const body = await saveConfig(config)
       setSaved(body.config)
       setConfig(body.config)
       writeCache(body.config)
       setStatus({ kind: 'saved', text: '设置已保存' })
     } catch (failure) {
-      setStatus({ kind: 'failed', text: failure instanceof Error ? failure.message : String(failure) })
+      setStatus({ kind: 'failed', text: failure instanceof ApiError ? failure.message : String(failure) })
     }
   }
 
   const reset = async (): Promise<void> => {
     setStatus({ kind: 'saving' })
     try {
-      const response = await fetch(CONFIG_URL, { method: 'DELETE' })
-      const body = await readJson(response)
-      if (!response.ok) throw new Error(typeof body.error === 'string' ? body.error : `恢复失败（HTTP ${response.status}）`)
+      const body = await resetConfig()
       setSaved(body.config)
       setConfig(body.config)
       writeCache(body.config)
       setStatus({ kind: 'saved', text: '已恢复默认设置' })
     } catch (failure) {
-      setStatus({ kind: 'failed', text: failure instanceof Error ? failure.message : String(failure) })
+      setStatus({ kind: 'failed', text: failure instanceof ApiError ? failure.message : String(failure) })
     }
   }
 
@@ -238,7 +191,26 @@ export function PromptOptimizerSection(): React.ReactElement {
     const kept = config.reasoningEffort !== null && supported.includes(config.reasoningEffort)
       ? config.reasoningEffort
       : null
-    setConfig({ model: nextModel, reasoningEffort: kept })
+    setConfig({ ...config, model: nextModel, reasoningEffort: kept })
+  }
+
+  const patchTemplate = (id: string, patch: Partial<PromptTemplate>): void => {
+    setConfig({
+      ...config,
+      templates: config.templates.map(template => (template.id === id ? { ...template, ...patch } : template)),
+    })
+  }
+
+  const addTemplate = (): void => {
+    if (config.templates.length >= LIMITS.maxTemplates) return
+    setConfig({
+      ...config,
+      templates: [...config.templates, { id: newTemplateId(), name: '', instruction: '' }],
+    })
+  }
+
+  const removeTemplate = (id: string): void => {
+    setConfig({ ...config, templates: config.templates.filter(template => template.id !== id) })
   }
 
   return React.createElement(
@@ -246,10 +218,10 @@ export function PromptOptimizerSection(): React.ReactElement {
     { className: 'dspo' },
     React.createElement('h2', { className: 'dspo-title' }, '提示词优化'),
     React.createElement('p', { className: 'dspo-intro' },
-      '配置「优化提示词」按钮使用的模型与思考强度。设置保存在部署侧，作用于所有会话与浏览器。'),
+      '配置「优化提示词」按钮使用的模型、系统提示词与生成方式。设置保存在部署侧，作用于所有会话与浏览器。'),
 
     loading ? React.createElement('p', { className: 'dspo-loading' }, '正在加载设置…') : null,
-    error === undefined ? null : React.createElement('p', { className: 'dspo-error' }, error),
+    error === undefined ? null : React.createElement('p', { className: 'dspo-error', role: 'alert' }, error),
     !storage && !loading
       ? React.createElement('p', { className: 'dspo-error' }, '此部署未挂载存储服务，设置只能读取，无法保存。')
       : null,
@@ -265,7 +237,7 @@ export function PromptOptimizerSection(): React.ReactElement {
         React.createElement('span', { className: 'dspo-label' }, '模型'),
         React.createElement(
           'select',
-          { className: 'dspo-select', value: config.model === null ? '' : routeKey(config.model), onChange: event => onModelChange(event.target.value), disabled: loading },
+          { className: 'dspo-select', value: config.model === null ? '' : routeKey(config.model), onChange: (event: React.ChangeEvent<HTMLSelectElement>) => onModelChange(event.target.value), disabled: loading },
           React.createElement('option', { value: '' }, `跟随默认模型选择${selection === null ? '' : `（${selection.provider}/${selection.model}）`}`),
           providers.map(provider => React.createElement(
             'optgroup',
@@ -279,15 +251,6 @@ export function PromptOptimizerSection(): React.ReactElement {
         ),
       ),
       React.createElement('p', { className: 'dspo-help' }, `当前使用：${currentModelLabel}`),
-    ),
-
-    React.createElement(
-      'section',
-      { className: 'dspo-group' },
-      React.createElement('div', { className: 'dspo-group-head' },
-        React.createElement('h3', { className: 'dspo-group-title' }, '思考强度'),
-        React.createElement('p', { className: 'dspo-group-desc' }, '控制优化时的推理深度。档位由所选模型提供，强度越高改写质量越好，但更慢、更耗 token。'),
-      ),
       React.createElement(
         'div',
         { className: 'dspo-segmented', role: 'radiogroup', 'aria-label': '思考强度' },
@@ -306,14 +269,182 @@ export function PromptOptimizerSection(): React.ReactElement {
         )),
       ),
       React.createElement('p', { className: 'dspo-help' }, `${activeLevel.name}：${activeLevel.help}`),
-      React.createElement('ul', { className: 'dspo-levels' },
-        levels.map(level => React.createElement(
-          'li',
-          { key: level.id ?? 'follow', className: 'dspo-level' },
-          React.createElement('b', null, level.name),
-          ` — ${level.help}`,
-        )),
+    ),
+
+    React.createElement(
+      'section',
+      { className: 'dspo-group' },
+      React.createElement('div', { className: 'dspo-group-head' },
+        React.createElement('h3', { className: 'dspo-group-title' }, '优化提示词'),
+        React.createElement('p', { className: 'dspo-group-desc' }, '自定义改写用的系统提示词；留空则使用内置提示词。风格要求会追加在系统提示词之后。'),
       ),
+      React.createElement('label', { className: 'dspo-field' },
+        React.createElement('span', { className: 'dspo-label' }, '系统提示词（可选）'),
+        React.createElement('textarea', {
+          className: 'dspo-textarea',
+          value: config.systemPrompt ?? '',
+          placeholder: '留空使用内置提示词：把提示词改写得更清晰、具体、可执行，只输出结果。',
+          maxLength: LIMITS.maxPromptChars,
+          disabled: loading,
+          onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => setConfig({
+            ...config,
+            systemPrompt: event.target.value === '' ? null : event.target.value,
+          }),
+        }),
+      ),
+      React.createElement('p', { className: 'dspo-help' },
+        config.systemPrompt === null
+          ? '当前使用内置提示词。'
+          : `自定义提示词 ${config.systemPrompt.length}/${LIMITS.maxPromptChars} 字。`,
+      ),
+      React.createElement('label', { className: 'dspo-field' },
+        React.createElement('span', { className: 'dspo-label' }, '风格要求（可选）'),
+        React.createElement(
+          'div',
+          { className: 'dspo-segmented' },
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              className: `dspo-seg${config.style === null ? ' is-active' : ''}`,
+              disabled: loading,
+              onClick: () => setConfig({ ...config, style: null }),
+            },
+            '无',
+          ),
+          STYLE_PRESETS.map(preset => React.createElement(
+            'button',
+            {
+              key: preset.id,
+              type: 'button',
+              className: `dspo-seg${config.style === preset.instruction ? ' is-active' : ''}`,
+              disabled: loading,
+              onClick: () => setConfig({ ...config, style: preset.instruction }),
+            },
+            preset.label,
+          )),
+        ),
+        React.createElement('textarea', {
+          className: 'dspo-textarea',
+          value: config.style ?? '',
+          placeholder: '选择上方预设可快速填入，也可以直接写出你想要的改写风格。',
+          maxLength: LIMITS.maxStyleChars,
+          disabled: loading,
+          onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => setConfig({
+            ...config,
+            style: event.target.value === '' ? null : event.target.value,
+          }),
+        }),
+      ),
+    ),
+
+    React.createElement(
+      'section',
+      { className: 'dspo-group' },
+      React.createElement('div', { className: 'dspo-group-head' },
+        React.createElement('h3', { className: 'dspo-group-title' }, '提示词模板'),
+        React.createElement('p', { className: 'dspo-group-desc' }, '把常用的改写要求存成模板，在优化预览里一键选用。'),
+      ),
+      config.templates.map(template => React.createElement(
+        'div',
+        { key: template.id, className: 'dspo-template-row' },
+        React.createElement('input', {
+          className: 'dspo-input',
+          value: template.name,
+          placeholder: '模板名称',
+          maxLength: LIMITS.maxTemplateNameChars,
+          disabled: loading,
+          onChange: (event: React.ChangeEvent<HTMLInputElement>) => patchTemplate(template.id, { name: event.target.value }),
+        }),
+        React.createElement('textarea', {
+          className: 'dspo-textarea',
+          value: template.instruction,
+          placeholder: '改写要求，例如：输出英文版；或：按 STAR 法则重写。',
+          maxLength: LIMITS.maxPromptChars,
+          disabled: loading,
+          onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => patchTemplate(template.id, { instruction: event.target.value }),
+        }),
+        React.createElement(
+          'button',
+          { type: 'button', className: 'dspo-btn dspo-btn-quiet', disabled: loading, onClick: () => removeTemplate(template.id) },
+          '删除',
+        ),
+      )),
+      React.createElement(
+        'div',
+        { className: 'dspo-actions' },
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            className: 'dspo-btn',
+            disabled: loading || config.templates.length >= LIMITS.maxTemplates,
+            onClick: addTemplate,
+          },
+          '添加模板',
+        ),
+        React.createElement('span', { className: 'dspo-help' }, `${config.templates.length}/${LIMITS.maxTemplates} 个模板`),
+      ),
+    ),
+
+    React.createElement(
+      'section',
+      { className: 'dspo-group' },
+      React.createElement('div', { className: 'dspo-group-head' },
+        React.createElement('h3', { className: 'dspo-group-title' }, '生成设置'),
+        React.createElement('p', { className: 'dspo-group-desc' }, '一次优化生成几个候选版本、同时发出几个请求，以及单个候选的生成时限。'),
+      ),
+      React.createElement(
+        'div',
+        { className: 'dspo-actions' },
+        React.createElement('label', { className: 'dspo-field' },
+          React.createElement('span', { className: 'dspo-label' }, '候选版本数'),
+          React.createElement(
+            'select',
+            {
+              className: 'dspo-select',
+              value: String(config.candidateCount),
+              disabled: loading,
+              onChange: (event: React.ChangeEvent<HTMLSelectElement>) => setConfig({ ...config, candidateCount: Number(event.target.value) }),
+            },
+            Array.from({ length: LIMITS.maxCandidates }, (_, index) => index + 1).map(count =>
+              React.createElement('option', { key: count, value: String(count) }, `${count} 个`)),
+          ),
+        ),
+        React.createElement('label', { className: 'dspo-field' },
+          React.createElement('span', { className: 'dspo-label' }, '并发请求数'),
+          React.createElement(
+            'select',
+            {
+              className: 'dspo-select',
+              value: String(config.concurrency),
+              disabled: loading,
+              onChange: (event: React.ChangeEvent<HTMLSelectElement>) => setConfig({ ...config, concurrency: Number(event.target.value) }),
+            },
+            Array.from({ length: LIMITS.maxConcurrency }, (_, index) => index + 1).map(count =>
+              React.createElement('option', { key: count, value: String(count) }, `${count} 路`)),
+          ),
+        ),
+        React.createElement('label', { className: 'dspo-field' },
+          React.createElement('span', { className: 'dspo-label' }, '单个候选超时（秒）'),
+          React.createElement('input', {
+            className: 'dspo-input',
+            type: 'number',
+            min: LIMITS.minTimeoutMs / 1000,
+            max: LIMITS.maxTimeoutMs / 1000,
+            step: 5,
+            value: String(config.timeoutMs / 1000),
+            disabled: loading,
+            onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
+              const seconds = Number(event.target.value)
+              if (!Number.isFinite(seconds)) return
+              setConfig({ ...config, timeoutMs: Math.round(seconds * 1000) })
+            },
+          }),
+        ),
+      ),
+      React.createElement('p', { className: 'dspo-help' },
+        `超时后的候选会以失败计，其余候选照常返回；范围 ${LIMITS.minTimeoutMs / 1000}-${LIMITS.maxTimeoutMs / 1000} 秒。`),
     ),
 
     React.createElement(

@@ -4,167 +4,99 @@
 
 ## Introduction
 
-`ui-prompt-optimizer` is a "prompt optimizer" plugin for the DSH Web client. It adds an icon-only button to the chat composer. Clicking the button sends the unsent draft to the plugin's Host API, where the current default model optimizes it and replaces the original text in the chat box. The button then becomes an "undo" icon; clicking it restores the original prompt.
+`ui-prompt-optimizer` is the prompt-optimization plugin for DSH clients. It adds an icon button to the conversation composer that opens a **preview panel**: the selected model rewrites the unsent draft into one or more candidates, and you preview, regenerate, or switch rewrite templates before anything replaces the draft. After applying a candidate the button becomes an undo control that restores the original prompt.
 
-This is a **Web client plugin** and only affects DSH's browser interface. Non-Web clients such as TUI, ACP, and headless do not show the button or load the browser-side UI.
+Targets **DSH 0.4.0-rc.1** and reads correctly in both light and dark themes. This is a **Web client plugin**: it affects the Web and Desktop surfaces only.
 
-## Installation
-
-### dsh CLI (Official Project Way)
-
-If you have the `dsh` CLI installed, follow the official project tutorial to install with `dsh plugin`:
+## Install
 
 ```bash
-# Install from a local plugin directory
-dsh plugin --profile web add C:/Users/<user>/.dsh/plugins/ui-prompt-optimizer
+# Build (Node.js 22/24+; no dsh source checkout required)
+npm install
+npm run build
 
-# Or install from the GitHub repository
-dsh plugin --profile web add github:xiyue718/dsh-ui-prompt-optimizer
+# Install into a profile from the local directory (or from the packed tarball)
+dsh plugin --profile desktop add E:/Git/dsh-plugin/ui-prompt-optimizer
 ```
 
-Start after installation:
-
-```bash
-dsh --profile web
-```
-
-View the composed configuration:
-
-```bash
-dsh --profile web --dump-config
-```
-
-See the project documentation for details: `docs/user/develop/basic/publish.md`.
-
-Build artifacts: host `lib/index.js` (**self-contained**), client `lib/client.js`, package `dsh-external-ui-prompt-optimizer-0.2.0.tgz`.
-
-Build once before installing: `DSH_CHECKOUT=<dsh checkout> bash scripts/build.sh`. Once a profile installs this package, the host resolves the plugin's runtime imports from the package's own directory only, so the host half is bundled into a self-contained module (inlining schemastery, zod, and the `@deepseek-ai/dsh-*` helpers); an unbundled `lib/index.js` leaves the row disabled with `failed to import`.
+Build products: a **self-contained** host bundle `lib/index.js` (zod and `@deepseek-ai/dsh-*` helpers inlined) and the client bundle `lib/client.js`. Packaged installs resolve runtime dependencies only from the plugin's own directory, so an unbundled host entry stops the row with `failed to import`.
 
 ## Usage
 
-1. Start the DSH Web client and open a session.
-2. Type an unsent prompt in the chat box.
-3. Click the icon-only "Optimize Prompt" button (no text, shaped like a magic wand/star).
-4. Wait for the model to respond; the chat box content is replaced with the optimized prompt.
-5. If you are not satisfied, click the button that has become an "Undo" icon to restore the original prompt.
-6. Send the final prompt normally.
+1. Open a session and type an unsent draft.
+2. Click the sparkles button in the composer tool row.
+3. In the **preview panel**, wait for the candidates; pick a rewrite template or press 换一批 (regenerate).
+4. 「使用此版本」(use this version) replaces the draft; 「复制」copies one candidate; 「关闭」or `Esc` discards the run.
+5. After replacing, the undo button restores the original prompt.
+
+Failures, timeouts, and partial failures are reported in place — never silently. Closing the panel aborts every generation still running.
 
 ## Settings
 
-DSH Web → Settings → **Prompt Optimizer**.
+Settings → **提示词优化**, readable in both themes.
 
 | Setting | Control | Meaning |
 |---|---|---|
-| Optimization model | Dropdown | "Follow the default model selection" or any registered provider/model; defaults to `agent-default-model` |
-| Reasoning effort | Graded selector | "Follow the model default" or the levels the selected model offers (`off`/`low`/`medium`/`high`), each listed with its effect on latency and quality |
+| Optimization model | select | Follow the default-model selection, or any registered provider/model |
+| Reasoning effort | segmented | Follow the model default, or one of the model's effort levels |
+| System prompt | textarea | Full override of the rewrite system prompt; empty keeps the built-in one |
+| Style | presets + textarea | Concise / detailed / structured / polite / keep-voice, then freely editable |
+| Templates | list | Named rewrite instructions, selectable per run in the preview panel |
+| Candidate count | select | 1–8 candidates per run |
+| Concurrency | select | 1–8 candidates generating at once |
+| Per-candidate timeout | number (seconds) | 5–300 s; a timed-out candidate counts as failed, others still return |
 
-- The page reads the saved configuration on load and reflects it in the controls; "Save settings" and "Restore defaults" show a status message when they finish.
-- The configuration lives on the **deployment** (shared by every session and browser); the browser keeps a local mirror only to paint the last known values immediately.
-- The next click on "Optimize Prompt" uses the saved configuration; no restart is needed.
-- A deployment without the storage service renders read-only: the save button is disabled and explained.
+Settings are stored **deployment-side** and shared by every session and browser; the browser keeps a localStorage mirror for first paint only. Changes take effect on the next run without a restart.
 
-### Data structure and storage keys
+### Data
 
 ```ts
 interface PromptOptimizerConfig {
-  /** Optimization route; null follows the agent-default-model selection */
-  model: { provider: string; model: string } | null
-  /** Reasoning effort id; null follows the effective model's own default */
-  reasoningEffort: string | null
+  model: { provider: string; model: string } | null   // null follows the default model
+  reasoningEffort: string | null                       // null follows the model's default
+  systemPrompt: string | null                          // null keeps the built-in prompt
+  style: string | null                                 // appended style directive
+  templates: { id: string; name: string; instruction: string }[]
+  candidateCount: number                               // 1-8
+  concurrency: number                                  // 1-8
+  timeoutMs: number                                    // 5000-300000
 }
 ```
 
-| Location | Key |
-|---|---|
-| DSH storage domain | `dsh_external_prompt_optimizer` (version `1`) |
-| Table | `config` |
-| Row key (singleton) | `default` |
-| Browser mirror (localStorage) | `dsh-external/ui-prompt-optimizer/config` |
-
-Defaults: `{ "model": null, "reasoningEffort": null }`.
+Storage: DSH domain `dsh_external_prompt_optimizer` (version `1`), table `config`, row `default`. Documents written by earlier releases load unchanged; new fields take their defaults (2 candidates, concurrency 2, 60 s timeout).
 
 ## Features
 
-- Button position: the composer tool row in the session chat input area, icon-only SVG with no text.
-- Initial state: available when there is a non-empty draft that has not been sent; click to call the model.
-- Optimizing state: the button shows an animated rotating loading icon and is disabled to prevent duplicate clicks.
-- After optimization: the draft is replaced with the optimized prompt and the button becomes an "Undo" icon.
-- Undo: restores the original prompt saved when optimization was clicked, and the button returns to the "Optimize" icon.
-- Protection: if the user modifies the draft before the optimization request returns, the result does not overwrite the user's new content.
-- Auto reset: after sending a message or clearing the draft, the button returns to its initial state.
-- Runtime dependencies: DSH Web client is running; a default model is configured (`agent-default-model`); the API key for that model is configured; host services are available (`webServer`, `llm`, `agentDefaultModel`).
+- **Preview before replace** — candidates never overwrite the draft until explicitly applied; a draft edited during generation is left untouched.
+- **Multiple candidates** — compare rewrites side by side and regenerate on demand.
+- **Prompts, styles, templates** — three levels of customization; templates are picked per run.
+- **Concurrency and timeouts** — bounded parallel generation with a per-candidate deadline; disconnects and panel dismissal abort all in-flight runs; partial failures return the surviving candidates with reasons.
+- **Undo** — restore the original prompt after applying; clearing the draft resets the button.
+- **Theme-aware** — DSH dual-theme tokens only (`--dsw-alias-*`), no light-only fallback colors.
 
 ### Host API
 
-The plugin uses the following interfaces internally; ordinary users do not need to call them directly.
+`POST /api/optimize` (`{ prompt, candidates?, templateId?, style?, systemPrompt? }`) answers
+`{ candidates: string[], errors: string[], optimized: string | null }`; `GET|PUT|DELETE /api/config`
+and `GET /api/models` serve the settings and the model catalog. Routes live under
+`/@dsh-external/ui-prompt-optimizer/api` on the shared webServer; the Desktop shell proxies the
+same routes through `dsh-app://app` with its signed cookie.
 
-**Optimize a prompt**
+## Development
 
-```http
-POST /@dsh-external/ui-prompt-optimizer/api/optimize
-Content-Type: application/json
+```bash
+npm install        # pinned to DSH 0.4.0-rc.1 (dsh-llm / dsh-storage-domain 0.4.0-rc.1, React 19)
+npm run typecheck  # host (tsc) + client (tsc)
+npm run build      # declarations, self-contained host bundle, client bundle
 ```
 
-Request body `{ "prompt": "prompt to optimize" }`; success `{ "optimized": "optimized prompt" }`; failure `{ "error": "…" }` (a transport failure carries its underlying cause).
+| File | Role |
+|---|---|
+| `src/shared.ts` | shared settings contract, defaults, style presets, system-prompt assembly |
+| `src/index.ts` | Host half: settings storage, model catalog, candidate generation |
+| `src/client/index.ts` | button, preview panel, themed styles |
+| `src/client/settings.ts` | settings page |
+| `src/client/api.ts` | typed Host API client |
 
-**Read the settings**
-
-```http
-GET /@dsh-external/ui-prompt-optimizer/api/config
-```
-
-```json
-{
-  "config": { "model": null, "reasoningEffort": null },
-  "defaults": { "model": null, "reasoningEffort": null },
-  "selection": { "provider": "setp-fun", "model": "step-5-preview", "reasoningEffort": "high" },
-  "storage": true
-}
-```
-
-**Save the settings**
-
-```http
-PUT /@dsh-external/ui-prompt-optimizer/api/config
-Content-Type: application/json
-```
-
-The body is the configuration object. An unknown model route, or an effort the effective model does not offer, answers `400` with the allowed values:
-
-```json
-{ "error": "reasoningEffort must be one of off, low, medium, high for setp-fun/step-5-preview" }
-```
-
-**Restore defaults**
-
-```http
-DELETE /@dsh-external/ui-prompt-optimizer/api/config
-```
-
-**Selectable models and levels**
-
-```http
-GET /@dsh-external/ui-prompt-optimizer/api/models
-```
-
-```json
-{
-  "providers": [
-    {
-      "id": "setp-fun",
-      "name": "Step",
-      "models": [
-        { "id": "step-5-preview", "name": "Step-5-Preview", "efforts": [{ "id": "low", "name": "Low" }] }
-      ]
-    }
-  ]
-}
-```
-
-## How It Works
-
-The plugin consists of a host half and a client half.
-
-On the client side, it adds an "Optimize Prompt" button to the composer tool row in the chat input area. When clicked, the client saves the current original draft and calls the Host API. While the request is in progress, the button shows an animated loading icon and is disabled. After success, it replaces the chat box content and switches to the "Undo" state. Clicking "Undo" restores the saved original draft.
-
-On the host side, it exposes a settings group and an optimize endpoint. An optimization run first reads the saved settings: the route comes from `config.model`, falling back to `agentDefaultModel.currentSelection()` when unset; the reasoning effort comes from `config.reasoningEffort`, and only in "follow the default model" mode does an unset effort inherit the default selection's own effort, so a level configured for one model is never applied to another. It then calls `ctx.llm.stream` with a fixed system prompt ("You are a prompt optimization assistant..."), temperature 0.3, and a 2048-token cap. Settings persist in the `config` table of the `dsh_external_prompt_optimizer` storage domain; the model and level lists come from `ctx.llm.listProviders()`, `listModels()`, and `resolveModelInfo()`.
+Compatibility: DSH `0.4.0-rc.1` (verified); the `webServer`/`llm`/`storageDomain`/`agentDefaultModel`
+services and the composer/settings slots follow the 0.4.0-rc.1 contracts.

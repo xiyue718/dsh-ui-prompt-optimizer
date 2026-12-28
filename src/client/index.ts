@@ -1,19 +1,43 @@
 /**
  * @dsh-external/ui-prompt-optimizer — browser half.
- * Adds an icon-only button to the composer tool row. Clicking it replaces the
- * unsent draft with an optimized prompt; the same button becomes an undo
- * button that restores the original draft.
+ * Adds an icon button to the composer tool row. Clicking it opens a preview
+ * panel that generates one or more candidate rewrites of the unsent draft; the
+ * draft changes only when a candidate is explicitly applied. The panel cancels
+ * in-flight generations on dismissal, and every failure is shown in place.
  */
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PromptOptimizerSection } from './settings.ts'
+import { ApiError, fetchConfig, optimize } from './api.ts'
+import type { PromptTemplate } from '../shared.ts'
 
 export const inject = ['slots']
 
-const API_PATH = '/@dsh-external/ui-prompt-optimizer/api/optimize'
+/** Composer input snapshot a Session-scope slot occupant reads through `useInput`. */
+interface ComposerInputSnapshot {
+  /** Current unsent draft text. */
+  draft: string
+  /** Input lifecycle phase; only `plain` submits a whole-draft text prompt. */
+  phase: string
+}
 
-type ButtonState = 'idle' | 'loading' | 'optimized'
+/** The composer actions a Session-scope slot occupant receives. */
+interface ComposerInputActions {
+  /**
+   * Replace the whole draft with plain text.
+   * @param text - The replacement draft.
+   */
+  setDraft(text: string): void
+}
 
-function Icon({ children, title, style }: { children: React.ReactNode; title: string; style?: React.CSSProperties }) {
+/** Props this slot occupant reads; the slot host may omit them off-Session. */
+interface ButtonSlotProps {
+  /** Standard snapshot hook of the composer input machine. */
+  useInput?: (selector: (snapshot: ComposerInputSnapshot) => ComposerInputSnapshot) => ComposerInputSnapshot
+  /** Standard composer actions. */
+  inputActions?: ComposerInputActions
+}
+
+function Icon({ children, style }: { children?: React.ReactNode; style?: React.CSSProperties }) {
   return React.createElement(
     'svg',
     {
@@ -30,126 +54,405 @@ function Icon({ children, title, style }: { children: React.ReactNode; title: st
       ...style === undefined ? {} : { style },
     },
     children,
-    React.createElement('title', null, title),
   )
 }
 
 function OptimizeIcon() {
-  return React.createElement(Icon, { title: '优化提示词' },
+  return React.createElement(Icon, null,
     React.createElement('path', { d: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z' }),
     React.createElement('path', { d: 'M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z' }),
   )
 }
 
 function UndoIcon() {
-  return React.createElement(Icon, { title: '撤回优化' },
+  return React.createElement(Icon, null,
     React.createElement('path', { d: 'M3 7v6h6' }),
     React.createElement('path', { d: 'M21 17a9 9 0 0 0-15-6.7L3 13' }),
   )
 }
 
 function SpinnerIcon() {
-  return React.createElement(Icon, {
-    title: '正在优化',
-    style: { animation: 'dsh-prompt-optimizer-spin 1s linear infinite' },
-  },
+  return React.createElement(Icon, { style: { animation: 'dsh-prompt-optimizer-spin 1s linear infinite' } },
     React.createElement('path', { d: 'M21 12a9 9 0 1 1-6.2-8.6' }),
   )
 }
 
-/** Composer input snapshot a Session-scope slot occupant reads through `useInput`. */
-interface ComposerInputSnapshot {
-  /** Current unsent draft text. */
-  draft: string
-  /** Input lifecycle phase; only `plain` submits a whole-draft text prompt. */
-  phase: string
+function RefreshIcon() {
+  return React.createElement(Icon, null,
+    React.createElement('path', { d: 'M21 12a9 9 0 1 1-2.6-6.4' }),
+    React.createElement('path', { d: 'M21 3v6h-6' }),
+  )
 }
 
-function PromptOptimizerButton(props: any) {
-  const { useInput, inputActions } = props
-  const [state, setState] = useState<ButtonState>('idle')
-  const [original, setOriginal] = useState('')
-  // The composer's input machine reaches Session-scope slot occupants as the
-  // standard prop `useInput`; `conversation.input.right` owner props are empty.
-  const input: ComposerInputSnapshot | undefined = useInput((snapshot: ComposerInputSnapshot) => snapshot)
-  const draft = input?.draft ?? ''
-  const draftRef = useRef(draft)
-  draftRef.current = draft
-  const canOptimize = state === 'idle' && draft.trim() !== '' && input?.phase === 'plain'
-  const canUndo = state === 'optimized' && original !== ''
+function CopyIcon() {
+  return React.createElement(Icon, null,
+    React.createElement('rect', { x: 9, y: 9, width: 11, height: 11, rx: 2 }),
+    React.createElement('path', { d: 'M5 15V5a2 2 0 0 1 2-2h10' }),
+  )
+}
+
+/** The distance from the anchor that keeps the panel inside the viewport. */
+const PANEL_MARGIN = 8
+/** The panel width before the viewport shrinks it. */
+const PANEL_WIDTH = 440
+/** Extra milliseconds the browser waits beyond the Host's per-candidate deadline. */
+const CLIENT_WATCHDOG_MARGIN = 30_000
+
+/** Where the panel sits relative to its anchor, recomputed while it is open. */
+interface PanelRect {
+  top: number
+  left: number
+  width: number
+}
+
+/**
+ * Place the panel above the anchor when it fits, otherwise below it, clamped
+ * into the viewport. The panel measures itself after first paint.
+ */
+function panelRect(anchor: DOMRect, height: number): PanelRect {
+  const width = Math.min(PANEL_WIDTH, window.innerWidth - PANEL_MARGIN * 2)
+  const left = Math.min(
+    Math.max(PANEL_MARGIN, anchor.right - width),
+    Math.max(PANEL_MARGIN, window.innerWidth - width - PANEL_MARGIN),
+  )
+  const above = anchor.top - height - PANEL_MARGIN
+  const top = above >= PANEL_MARGIN
+    ? above
+    : Math.min(anchor.bottom + PANEL_MARGIN, Math.max(PANEL_MARGIN, window.innerHeight - height - PANEL_MARGIN))
+  return { top, left, width }
+}
+
+type PanelPhase = 'loading' | 'ready' | 'error'
+
+/** The preview panel: generates candidates and applies exactly one on request. */
+function OptimizePanel(props: {
+  draft: string
+  anchorEl: HTMLElement
+  onApply: (text: string) => void
+  onClose: () => void
+}): React.ReactElement {
+  const { draft, anchorEl, onApply, onClose } = props
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const runRef = useRef<AbortController | null>(null)
+  const [phase, setPhase] = useState<PanelPhase>('loading')
+  const [candidates, setCandidates] = useState<string[]>([])
+  const [errors, setErrors] = useState<string[]>([])
+  const [failure, setFailure] = useState<string | undefined>(undefined)
+  const [templates, setTemplates] = useState<PromptTemplate[]>([])
+  const [templateId, setTemplateId] = useState<string | null>(null)
+  const [candidateCount, setCandidateCount] = useState(2)
+  const [timeoutMs, setTimeoutMs] = useState(60_000)
+  const [copied, setCopied] = useState<number | null>(null)
+  const [rect, setRect] = useState<PanelRect>(() => panelRect(anchorEl.getBoundingClientRect(), 360))
+
+  const reposition = useCallback((height: number) => {
+    setRect(panelRect(anchorEl.getBoundingClientRect(), height))
+  }, [anchorEl])
+
+  useLayoutEffect(() => {
+    const height = panelRef.current?.offsetHeight ?? 360
+    reposition(height)
+  }, [reposition, phase, candidates, errors])
 
   useEffect(() => {
-    if (state !== 'idle' && draft.trim() === '') {
-      setState('idle')
-      setOriginal('')
+    const handler = (): void => { reposition(panelRef.current?.offsetHeight ?? 360) }
+    window.addEventListener('resize', handler)
+    window.addEventListener('scroll', handler, true)
+    return () => {
+      window.removeEventListener('resize', handler)
+      window.removeEventListener('scroll', handler, true)
     }
-  }, [draft, state])
+  }, [reposition])
 
-  async function handleClick() {
-    if (state === 'loading') return
-    if (state === 'optimized') {
-      if (!canUndo) return
-      inputActions.setDraft(original)
-      setState('idle')
-      setOriginal('')
-      return
-    }
-    if (!canOptimize) return
-    const prompt = draft
-    setOriginal(prompt)
-    setState('loading')
+  const run = useCallback(async (selected: string | null, count: number, deadlineMs: number): Promise<void> => {
+    runRef.current?.abort()
+    const controller = new AbortController()
+    runRef.current = controller
+    let timedOut = false
+    const watchdog = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, deadlineMs + CLIENT_WATCHDOG_MARGIN)
+    setPhase('loading')
+    setFailure(undefined)
+    setErrors([])
     try {
-      const response = await fetch(API_PATH, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ prompt }),
-      })
-      const data = await response.json()
-      if (!response.ok || typeof data.optimized !== 'string' || data.optimized.trim() === '') {
-        throw new Error(data.error ?? '优化失败')
-      }
-      if (draftRef.current !== prompt) {
-        setState('idle')
-        setOriginal('')
-        return
-      }
-      inputActions.setDraft(data.optimized)
-      setState('optimized')
+      const body = await optimize({ prompt: draft, candidates: count, templateId: selected }, controller.signal)
+      if (controller.signal.aborted) return
+      setCandidates(body.candidates)
+      setErrors(body.errors)
+      setPhase(body.candidates.length === 0 ? 'error' : 'ready')
+      if (body.candidates.length === 0) setFailure('没有生成任何候选，请重试')
     } catch (error) {
-      console.error('prompt optimizer failed', error)
-      setState('idle')
-      setOriginal('')
+      if (controller.signal.aborted && !timedOut) return
+      setPhase('error')
+      setFailure(timedOut
+        ? '生成超时，已取消本次请求'
+        : error instanceof ApiError ? error.message : String(error))
+    } finally {
+      clearTimeout(watchdog)
+    }
+  }, [draft])
+
+  // Load the saved generation settings first, then generate the first batch.
+  useEffect(() => {
+    let live = true
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        const config = await fetchConfig(controller.signal)
+        if (!live) return
+        setTemplates(config.config.templates)
+        setTemplateId(null)
+        setCandidateCount(config.config.candidateCount)
+        setTimeoutMs(config.config.timeoutMs)
+        await run(null, config.config.candidateCount, config.config.timeoutMs)
+      } catch (error) {
+        if (!live || controller.signal.aborted) return
+        setPhase('error')
+        setFailure(error instanceof ApiError ? error.message : String(error))
+      }
+    })()
+    return () => {
+      live = false
+      controller.abort()
+      runRef.current?.abort()
+    }
+    // The first batch runs once per panel; later batches go through 换一批.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      runRef.current?.abort()
+      onClose()
+    }
+    const onPointerDown = (event: MouseEvent): void => {
+      const target = event.target as Node | null
+      if (target !== null && panelRef.current?.contains(target) === true) return
+      if (target !== null && anchorEl.contains(target)) return
+      runRef.current?.abort()
+      onClose()
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('mousedown', onPointerDown, true)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('mousedown', onPointerDown, true)
+    }
+  }, [anchorEl, onClose])
+
+  const applyCandidate = (text: string): void => {
+    runRef.current?.abort()
+    onApply(text)
+  }
+
+  const copyCandidate = async (text: string, index: number): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(index)
+      window.setTimeout(() => setCopied(current => (current === index ? null : current)), 2000)
+    } catch {
+      setCopied(null)
     }
   }
 
-  const disabled = state === 'loading' || (state === 'idle' && !canOptimize) || (state === 'optimized' && !canUndo)
-  const label = state === 'optimized' ? '撤回优化' : '优化提示词'
+  return React.createElement(
+    'div',
+    {
+      ref: panelRef,
+      className: 'dspo-panel',
+      role: 'dialog',
+      'aria-label': '提示词优化预览',
+      style: { top: rect.top, left: rect.left, width: rect.width },
+    },
+    React.createElement(
+      'div',
+      { className: 'dspo-panel-head' },
+      React.createElement('span', { className: 'dspo-panel-title' }, '优化预览'),
+      React.createElement(
+        'div',
+        { className: 'dspo-panel-actions' },
+        templates.length === 0 ? null : React.createElement(
+          'select',
+          {
+            className: 'dspo-select dspo-panel-template',
+            value: templateId ?? '',
+            'aria-label': '优化模板',
+            onChange: (event: React.ChangeEvent<HTMLSelectElement>) => {
+              const next = event.target.value === '' ? null : event.target.value
+              setTemplateId(next)
+              void run(next, candidateCount, timeoutMs)
+            },
+          },
+          React.createElement('option', { value: '' }, '默认改写'),
+          templates.map(template => React.createElement(
+            'option',
+            { key: template.id, value: template.id },
+            template.name,
+          )),
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            className: 'dspo-btn',
+            disabled: phase === 'loading',
+            onClick: () => { void run(templateId, candidateCount, timeoutMs) },
+          },
+          React.createElement(RefreshIcon, null),
+          '换一批',
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            className: 'dspo-btn dspo-btn-quiet',
+            'aria-label': '关闭',
+            onClick: () => {
+              runRef.current?.abort()
+              onClose()
+            },
+          },
+          '关闭',
+        ),
+      ),
+    ),
+    React.createElement(
+      'div',
+      { className: 'dspo-panel-body' },
+      phase === 'loading'
+        ? React.createElement('div', { className: 'dspo-panel-loading' },
+          React.createElement(SpinnerIcon, null),
+          `正在生成 ${candidateCount} 个候选…`,
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              className: 'dspo-btn dspo-btn-quiet',
+              onClick: () => {
+                runRef.current?.abort()
+                onClose()
+              },
+            },
+            '取消',
+          ),
+        )
+        : null,
+      failure === undefined ? null : React.createElement('p', { className: 'dspo-error', role: 'alert' }, failure),
+      errors.length > 0
+        ? React.createElement('p', { className: 'dspo-help' }, `${errors.length} 个候选生成失败：${errors.join('；')}`)
+        : null,
+      candidates.map((text, index) => React.createElement(
+        'article',
+        { key: index, className: 'dspo-candidate' },
+        React.createElement('p', { className: 'dspo-candidate-text' }, text),
+        React.createElement(
+          'div',
+          { className: 'dspo-candidate-actions' },
+          React.createElement(
+            'button',
+            { type: 'button', className: 'dspo-btn is-primary', onClick: () => applyCandidate(text) },
+            '使用此版本',
+          ),
+          React.createElement(
+            'button',
+            { type: 'button', className: 'dspo-btn', onClick: () => { void copyCandidate(text, index) } },
+            React.createElement(CopyIcon, null),
+            copied === index ? '已复制' : '复制',
+          ),
+        ),
+      )),
+    ),
+  )
+}
+
+/**
+ * The composer button and its preview panel.
+ * @param props - Slot occupant props; the composer input kit is Session-scoped.
+ * @returns The button, plus the panel while it is open.
+ */
+function PromptOptimizerButton(props: ButtonSlotProps): React.ReactElement {
+  const { useInput, inputActions } = props
+  // The composer input kit is a Session-scoped standard prop: off-Session the
+  // host can hand the occupant a kit without the input hooks.
+  const input: ComposerInputSnapshot | undefined = typeof useInput === 'function'
+    ? useInput((snapshot: ComposerInputSnapshot) => snapshot)
+    : undefined
+  const draft = input?.draft ?? ''
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const [panelOpen, setPanelOpen] = useState(false)
+  const [original, setOriginal] = useState('')
+  const [applied, setApplied] = useState('')
+
+  // A cleared draft ends any pending undo and closes the panel with it.
+  useEffect(() => {
+    if (draft.trim() !== '') return
+    setOriginal('')
+    setApplied('')
+    setPanelOpen(false)
+  }, [draft])
+
+  const canOptimize = draft.trim() !== '' && input?.phase === 'plain' && typeof inputActions?.setDraft === 'function'
+  const canUndo = original !== '' && draft === applied
+
+  const handleClick = (): void => {
+    if (canUndo && !panelOpen) {
+      inputActions?.setDraft(original)
+      setOriginal('')
+      setApplied('')
+      return
+    }
+    if (!canOptimize) return
+    setPanelOpen(open => !open)
+  }
+
+  const handleApply = (text: string): void => {
+    if (typeof inputActions?.setDraft !== 'function') return
+    setOriginal(draft)
+    setApplied(text)
+    inputActions.setDraft(text)
+    setPanelOpen(false)
+  }
+
+  const disabled = !canOptimize && !canUndo
+  const label = canUndo && !panelOpen
+    ? '撤回优化'
+    : panelOpen ? '关闭优化预览' : '优化提示词'
+  const hint = canUndo && !panelOpen
+    ? '撤回优化'
+    : input?.phase !== undefined && input.phase !== 'plain'
+      ? '草稿发送中，暂不可优化'
+      : draft.trim() === '' ? '先输入要优化的草稿' : '优化提示词'
 
   return React.createElement(
-    'button',
-    {
-      type: 'button',
-      className: 'dsh-prompt-optimizer-button',
-      title: label,
-      'aria-label': label,
-      disabled,
-      onClick: handleClick,
-      style: {
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: 28,
-        height: 28,
-        padding: 0,
-        border: 'none',
-        background: 'transparent',
-        color: state === 'loading' ? 'var(--dsw-alias-label-tertiary, #999)' : 'var(--dsw-alias-label-secondary, #666)',
-        cursor: disabled ? 'default' : 'pointer',
-        borderRadius: 8,
-        opacity: disabled ? 0.45 : 1,
+    'span',
+    { className: 'dspo-anchor' },
+    React.createElement(
+      'button',
+      {
+        ref: buttonRef,
+        type: 'button',
+        className: 'dsh-prompt-optimizer-button',
+        title: hint,
+        'aria-label': label,
+        disabled,
+        onClick: handleClick,
       },
-    },
-    state === 'loading' ? React.createElement(SpinnerIcon) : state === 'optimized' ? React.createElement(UndoIcon) : React.createElement(OptimizeIcon),
+      panelOpen ? React.createElement(SpinnerIcon, null) : canUndo ? React.createElement(UndoIcon) : React.createElement(OptimizeIcon),
+    ),
+    panelOpen && buttonRef.current !== null
+      ? React.createElement(OptimizePanel, {
+        draft,
+        anchorEl: buttonRef.current,
+        onApply: handleApply,
+        onClose: () => setPanelOpen(false),
+      })
+      : null,
   )
 }
 
@@ -157,37 +460,60 @@ function NullDockEntry() {
   return null
 }
 
-/** Styles of the composer button and the settings section. */
+/** Styles of the composer button, the preview panel, and the settings section. */
 const PAGE_STYLE = `
 @keyframes dsh-prompt-optimizer-spin { to { transform: rotate(360deg) } }
 
-.dspo { display: flex; flex-direction: column; gap: 18px; max-width: 720px; font-family: var(--dsw-font-family); }
-.dspo-title { margin: 0; font-size: 18px; font-weight: 600; color: var(--dsw-alias-label-primary, #1a1a1a); }
-.dspo-intro { margin: 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary, #666); }
-.dspo-loading { margin: 0; font-size: 13px; color: var(--dsw-alias-label-secondary, #666); }
-.dspo-error { margin: 0; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-state-error-primary, #d9480f); }
-.dspo-group { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--dsw-alias-border-primary, #e5e5e5); border-radius: 10px; }
+.dspo-anchor { position: relative; display: inline-flex; }
+.dsh-prompt-optimizer-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: none; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; border-radius: 8px; }
+.dsh-prompt-optimizer-button:hover:enabled { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); }
+.dsh-prompt-optimizer-button:disabled { cursor: default; opacity: 0.45; }
+
+.dspo-panel { position: fixed; z-index: 9999; display: flex; flex-direction: column; max-height: min(60vh, 520px); background: var(--dsw-menu-surface-fill, var(--dsw-alias-bg-layer-1)); border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; box-shadow: 0 12px 32px rgb(0 0 0 / 18%); overflow: hidden; font-family: var(--dsw-font-family); color: var(--dsw-alias-label-primary); }
+.dspo-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.dspo-panel-title { font-size: 13px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.dspo-panel-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.dspo-panel-template { width: auto; min-width: 96px; }
+.dspo-panel-body { display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow: auto; }
+.dspo-panel-loading { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dsw-alias-label-secondary); }
+
+.dspo-candidate { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-2); }
+.dspo-candidate-text { margin: 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-primary); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow: auto; }
+.dspo-candidate-actions { display: flex; align-items: center; gap: 8px; }
+
+.dspo { display: flex; flex-direction: column; gap: 18px; max-width: 720px; font-family: var(--dsw-font-family); color: var(--dsw-alias-label-primary); }
+.dspo-title { margin: 0; font-size: 18px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.dspo-intro { margin: 0; font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
+.dspo-loading { margin: 0; font-size: 13px; color: var(--dsw-alias-label-secondary); }
+.dspo-error { margin: 0; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-state-error-primary); }
+.dspo-group { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; }
 .dspo-group-head { display: flex; flex-direction: column; gap: 4px; }
-.dspo-group-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--dsw-alias-label-primary, #1a1a1a); }
-.dspo-group-desc { margin: 0; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-tertiary, #888); }
+.dspo-group-title { margin: 0; font-size: 14px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.dspo-group-desc { margin: 0; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
 .dspo-field { display: flex; flex-direction: column; gap: 6px; }
-.dspo-label { font-size: 13px; color: var(--dsw-alias-label-primary, #1a1a1a); }
-.dspo-select { width: 100%; padding: 7px 10px; font: inherit; font-size: 13px; color: var(--dsw-alias-label-primary, #1a1a1a); background: var(--dsw-alias-bg-primary, #fff); border: 1px solid var(--dsw-alias-border-primary, #d9d9d9); border-radius: 8px; }
-.dspo-select:disabled { opacity: 0.55; }
+.dspo-label { font-size: 13px; color: var(--dsw-alias-label-primary); }
+.dspo-select, .dspo-input, .dspo-textarea { width: 100%; padding: 7px 10px; font: inherit; font-size: 13px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; }
+.dspo-textarea { min-height: 96px; resize: vertical; line-height: 1.6; }
+.dspo-select:disabled, .dspo-input:disabled, .dspo-textarea:disabled { opacity: 0.55; }
 .dspo-segmented { display: flex; flex-wrap: wrap; gap: 6px; }
-.dspo-seg { padding: 6px 12px; font: inherit; font-size: 13px; color: var(--dsw-alias-label-secondary, #666); background: transparent; border: 1px solid var(--dsw-alias-border-primary, #d9d9d9); border-radius: 999px; cursor: pointer; }
-.dspo-seg.is-active { color: var(--dsw-alias-label-primary, #1a1a1a); background: var(--dsw-alias-bg-secondary, #f2f2f2); border-color: var(--dsw-alias-state-info-primary, #4a90d9); }
+.dspo-seg { padding: 6px 12px; font: inherit; font-size: 13px; color: var(--dsw-alias-label-secondary); background: transparent; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; cursor: pointer; }
+.dspo-seg.is-active { color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-layer-2); border-color: var(--dsw-alias-brand-primary); }
 .dspo-seg:disabled { cursor: default; opacity: 0.55; }
-.dspo-help { margin: 0; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary, #666); }
+.dspo-help { margin: 0; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
 .dspo-levels { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
-.dspo-level { font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-tertiary, #888); }
+.dspo-level { font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
 .dspo-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.dspo-btn { padding: 7px 16px; font: inherit; font-size: 13px; color: var(--dsw-alias-label-primary, #1a1a1a); background: var(--dsw-alias-bg-secondary, #f2f2f2); border: 1px solid var(--dsw-alias-border-primary, #d9d9d9); border-radius: 8px; cursor: pointer; }
-.dspo-btn.is-primary { color: #fff; background: var(--dsw-alias-state-info-primary, #4a90d9); border-color: transparent; }
+.dspo-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 16px; font: inherit; font-size: 13px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; cursor: pointer; }
+.dspo-btn:hover:enabled { border-color: var(--dsw-alias-border-l2); }
+.dspo-btn.is-primary { color: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); }
+.dspo-btn-quiet { padding: 5px 10px; font-size: 12px; }
 .dspo-btn:disabled { cursor: default; opacity: 0.5; }
 .dspo-toast { font-size: 12px; }
-.dspo-toast.is-ok { color: var(--dsw-alias-state-success-primary, #2f9e44); }
-.dspo-toast.is-bad { color: var(--dsw-alias-state-error-primary, #d9480f); }
+.dspo-toast.is-ok { color: var(--dsw-alias-state-success-primary); }
+.dspo-toast.is-bad { color: var(--dsw-alias-state-error-primary); }
+.dspo-template-row { display: flex; align-items: flex-start; gap: 8px; }
+.dspo-template-row .dspo-input { flex: 1 1 120px; }
+.dspo-template-row .dspo-textarea { flex: 2 1 240px; min-height: 64px; }
 `
 
 export function apply(ctx: any): void {
@@ -196,7 +522,7 @@ export function apply(ctx: any): void {
     style.textContent = PAGE_STYLE
     document.head.appendChild(style)
     return () => { style.remove() }
-  }, '@dsh-external/ui-prompt-optimizer: spinner keyframes')
+  }, '@dsh-external/ui-prompt-optimizer: styles')
 
   // The super-injector preflight only accepts a curated slot whitelist, so a
   // no-op dock entry keeps the bundle valid while the real control lives in
@@ -218,7 +544,7 @@ export function apply(ctx: any): void {
     }, PromptOptimizerButton),
   )
 
-  // Settings → 提示词优化: the model and reasoning effort this plugin optimizes with.
+  // Settings → 提示词优化: the model, prompt, and generation settings.
   ctx.slots.inject('settings.section', () =>
     ctx.slots.register({
       name: 'settings.section',
