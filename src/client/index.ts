@@ -282,8 +282,9 @@ function OptimizePanel(props: {
       const target = event.target as Node | null
       if (target !== null && panelRef.current?.contains(target) === true) return
       if (target !== null && anchorEl.contains(target)) return
-      runRef.current?.abort()
-      onClose()
+      // A click around the panel folds it instead of dismissing the run, so
+      // in-flight generation survives and the candidates stay reachable.
+      setCollapsed(true)
     }
     document.addEventListener('keydown', onKeyDown, true)
     document.addEventListener('mousedown', onPointerDown, true)

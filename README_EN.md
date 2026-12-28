@@ -72,7 +72,7 @@ Storage: DSH domain `dsh_external_prompt_optimizer` (version `1`), table `config
 - **Prompts, styles, templates** — three levels of customization; templates are picked per run.
 - **Concurrency and timeouts** — bounded parallel generation with a per-candidate deadline; disconnects and panel dismissal abort all in-flight runs; partial failures return the surviving candidates with reasons.
 - **Undo** — restore the original prompt after applying; clearing the draft resets the button.
-- **Collapsible and resizable panel** — collapse it to its title bar, drag the corner grip to resize it within the window; the panel is opaque, with no transparency or frosted-glass effects.
+- **Collapsible and resizable panel** — the header button **or a click outside the panel** folds it to its title bar without interrupting generation; drag the corner grip to resize it within the window; only 「关闭」 or `Esc` dismisses it; the panel is opaque, with no transparency or frosted-glass effects.
 - **Theme-aware** — DSH dual-theme tokens only (`--dsw-alias-*`), no light-only fallback colors.
 
 ### Host API
