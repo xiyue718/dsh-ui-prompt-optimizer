@@ -104,6 +104,13 @@ function CollapseIcon({ collapsed }: { collapsed: boolean }) {
   )
 }
 
+function CloseIcon() {
+  return React.createElement(Icon, null,
+    React.createElement('path', { d: 'M6 6l12 12' }),
+    React.createElement('path', { d: 'M18 6L6 18' }),
+  )
+}
+
 /** The distance from the anchor that keeps the panel inside the viewport. */
 const PANEL_MARGIN = 8
 /** The panel width before the viewport shrinks it. */
@@ -199,8 +206,8 @@ function OptimizePanel(props: {
     grip.setPointerCapture(event.pointerId)
     const onMove = (move: PointerEvent): void => {
       setSize({
-        width: clamp(startWidth + move.clientX - startX, MIN_PANEL_WIDTH, window.innerWidth - PANEL_MARGIN * 2),
-        height: clamp(startHeight + move.clientY - startY, MIN_PANEL_HEIGHT, window.innerHeight - PANEL_MARGIN * 2),
+        width: clamp(startWidth - (move.clientX - startX), MIN_PANEL_WIDTH, window.innerWidth - PANEL_MARGIN * 2),
+        height: clamp(startHeight - (move.clientY - startY), MIN_PANEL_HEIGHT, window.innerHeight - PANEL_MARGIN * 2),
       })
     }
     const onUp = (): void => {
@@ -353,38 +360,39 @@ function OptimizePanel(props: {
           'button',
           {
             type: 'button',
-            className: 'dspo-btn',
+            className: 'dspo-btn dspo-btn-icon',
             disabled: phase === 'loading',
+            title: '换一批',
+            'aria-label': '换一批',
             onClick: () => { void run(templateId, candidateCount, timeoutMs) },
           },
           React.createElement(RefreshIcon, null),
-          '换一批',
         ),
         React.createElement(
           'button',
           {
             type: 'button',
-            className: 'dspo-btn dspo-btn-quiet',
+            className: 'dspo-btn dspo-btn-icon',
             'aria-label': collapsed ? '展开面板' : '折叠面板',
             'aria-expanded': !collapsed,
             title: collapsed ? '展开面板' : '折叠面板',
             onClick: () => setCollapsed(open => !open),
           },
           React.createElement(CollapseIcon, { collapsed }),
-          collapsed ? '展开' : '折叠',
         ),
         React.createElement(
           'button',
           {
             type: 'button',
-            className: 'dspo-btn dspo-btn-quiet',
+            className: 'dspo-btn dspo-btn-icon',
             'aria-label': '关闭',
+            title: '关闭',
             onClick: () => {
               runRef.current?.abort()
               onClose()
             },
           },
-          '关闭',
+          React.createElement(CloseIcon, null),
         ),
       ),
     ),
@@ -562,14 +570,14 @@ const PAGE_STYLE = `
 .dsh-prompt-optimizer-button:disabled { cursor: default; opacity: 0.45; }
 
 .dspo-panel { position: fixed; z-index: 9999; display: flex; flex-direction: column; max-height: min(60vh, 520px); background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; box-shadow: var(--dsw-shadow-lv3); overflow: hidden; font-family: var(--dsw-font-family); color: var(--dsw-alias-label-primary); }
-.dspo-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.dspo-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px 10px 28px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
 .dspo-panel-title { font-size: 13px; font-weight: 500; color: var(--dsw-alias-label-primary); }
 .dspo-panel-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .dspo-panel-template { width: auto; min-width: 96px; }
 .dspo-panel-body { display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow: auto; }
 .dspo-panel-body[hidden] { display: none; }
 .dspo-panel-loading { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dsw-alias-label-secondary); }
-.dspo-resize-grip { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; border-right: 2px solid var(--dsw-alias-border-l2); border-bottom: 2px solid var(--dsw-alias-border-l2); border-radius: 0 0 10px 0; }
+.dspo-resize-grip { position: absolute; left: 0; top: 0; width: 16px; height: 16px; cursor: nwse-resize; border-left: 2px solid var(--dsw-alias-border-l2); border-top: 2px solid var(--dsw-alias-border-l2); border-radius: 10px 0 0 0; }
 .dspo-resize-grip[hidden] { display: none; }
 
 .dspo-candidate { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-2); }
@@ -602,6 +610,7 @@ const PAGE_STYLE = `
 .dspo-btn:hover:enabled { border-color: var(--dsw-alias-border-l2); }
 .dspo-btn.is-primary { color: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); }
 .dspo-btn-quiet { padding: 5px 10px; font-size: 12px; }
+.dspo-btn-icon { padding: 5px; }
 .dspo-btn:disabled { cursor: default; opacity: 0.5; }
 .dspo-toast { font-size: 12px; }
 .dspo-toast.is-ok { color: var(--dsw-alias-state-success-primary); }
